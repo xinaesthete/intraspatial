@@ -553,22 +553,30 @@ export async function splatDensityResident(points: GPUBuffer, n: number, dst: GP
   // queue.writeBuffer lands before the submit below, and after any earlier caller's submit.
   depad.params.write({ w, h, rowFloats });
 
-  const enc = device.createCommandEncoder({ label: "splatDensity:resident" });
+  // One encoder per step, all in ONE submit: the queue runs command buffers in array order, so this
+  // is the same work as a single encoder, and the no-await guarantee above still holds.
+  //
+  // Why not one encoder: diagnosis. A device error is reported against the encoder whose `finish()`
+  // failed, so with one labelled encoder per step, a failure names the step — splat, copy or
+  // de-pad — rather than all three at once. Cheap: two more encoders per splat, not per frame.
+  const splatEnc = device.createCommandEncoder({ label: "splatDensity:resident" });
   renderPoints(
     g,
-    enc,
+    splatEnc,
     target.createView(),
     { buffer: points, n, stride: opts.stride ?? 2, defaultWeight: 1 },
     sigma,
     radiusSigma,
     opts.bbox,
   );
-  enc.copyTextureToBuffer({ texture: target }, { buffer: g.rbRaw!, bytesPerRow: g.bytesPerRow }, { width: w, height: h });
+  const copyEnc = device.createCommandEncoder({ label: "splatDensity:copy" });
+  copyEnc.copyTextureToBuffer({ texture: target }, { buffer: g.rbRaw!, bytesPerRow: g.bytesPerRow }, { width: w, height: h });
   // Strip the 256-byte row padding on-device, straight into the caller's buffer.
-  const pass = enc.beginComputePass({ label: "splatDensity:depad" });
+  const depadEnc = device.createCommandEncoder({ label: "splatDensity:depad" });
+  const pass = depadEnc.beginComputePass({ label: "splatDensity:depad" });
   pass.setPipeline(depad.pipeline);
   pass.setBindGroup(0, rawBindGroup(device, root, depadLayout, [depad.params, g.rbRaw!, dst], "splatDensity:depad"));
   pass.dispatchWorkgroups(Math.ceil((w * h) / DEPAD_WG));
   pass.end();
-  device.queue.submit([enc.finish()]);
+  device.queue.submit([splatEnc.finish(), copyEnc.finish(), depadEnc.finish()]);
 }
