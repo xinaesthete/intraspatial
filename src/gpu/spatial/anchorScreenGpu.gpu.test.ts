@@ -86,6 +86,14 @@ describe("anchorNullExceedancesGpu", () => {
     expect(Array.from(gpu.p)).toEqual(Array.from(cpu.p));
   });
 
+  it("rejects a negative or non-finite tie tolerance like the CPU path", async () => {
+    const block = prepareAnchorBlock([1, 2, 3, 4], [[1, 3, 2, 4]]);
+    for (const tieTolerance of [-1e-12, Number.NaN]) {
+      await expect(anchorNullExceedancesGpu(block, 9, { tieTolerance })).rejects.toThrow(/tieTolerance/);
+      expect(() => anchorNullExceedances(block, 9, () => new Uint32Array([0, 1, 2, 3]), tieTolerance)).toThrow(/tieTolerance/);
+    }
+  });
+
   it("falls back from feistel below FEISTEL_MIN_REGIONS", async () => {
     const { anchor, cols } = table(6, FEISTEL_MIN_REGIONS - 1, 30);
     const block = prepareAnchorBlock(anchor, cols);

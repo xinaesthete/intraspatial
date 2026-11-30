@@ -53,6 +53,14 @@ export function checkAnchorPermutations(permutations: number): number {
   return permutations;
 }
 
+/** Throws unless `tieTolerance` is finite and ≥ 0 (0 counts exact ties only). */
+export function checkAnchorTieTolerance(tieTolerance: number): number {
+  if (!Number.isFinite(tieTolerance) || tieTolerance < 0) {
+    throw new Error(`anchorScreen: tieTolerance must be a finite number of at least 0, got ${tieTolerance}`);
+  }
+  return tieTolerance;
+}
+
 /** Why a feature has no ρ. */
 export const ANCHOR_SKIP = { none: 0, insufficient: 1, constant: 2 } as const;
 
@@ -263,6 +271,7 @@ export function anchorNullExceedances(
   onNull?: (feature: number, shuffle: number, rho: number) => void,
 ): Int32Array {
   checkAnchorPermutations(permutations);
+  checkAnchorTieTolerance(tieTolerance);
   const exceed = new Int32Array(block.rho.length);
   // Nothing scored: draw no permutations at all.
   if (block.groups.length === 0) return exceed;
@@ -367,6 +376,7 @@ export function sliceSample(input: AnchorScreenInput, regions: readonly number[]
 /** Run the screen on the CPU (Fisher–Yates shuffles, f64 throughout). */
 export function anchorScreen(input: AnchorScreenInput, opts: AnchorScreenOptions = {}): AnchorScreenResult {
   const permutations = checkAnchorPermutations(opts.permutations ?? ANCHOR_SCREEN_PERMUTATIONS);
+  if (opts.tieTolerance !== undefined) checkAnchorTieTolerance(opts.tieTolerance);
   const names = [...input.features.keys()];
   const bySample = anchorSamples(input);
   const out = anchorResultTable(names.length, bySample, permutations);

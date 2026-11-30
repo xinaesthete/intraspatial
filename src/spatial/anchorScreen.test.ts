@@ -221,6 +221,14 @@ describe("anchorScreen", () => {
     expect(drawn).toBe(0);
   });
 
+  it("rejects a negative or non-finite tie tolerance, and accepts 0", () => {
+    const input = { anchor: [1, 2, 3, 4], features: new Map([["x", [1, 3, 2, 4]]]) };
+    for (const tieTolerance of [-1e-12, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => anchorScreen(input, { tieTolerance, permutations: 9 })).toThrow(/tieTolerance/);
+    }
+    expect(anchorScreen(input, { tieTolerance: 0, permutations: 9 }).p[0]).toBeGreaterThan(0);
+  });
+
   it("rejects ragged columns", () => {
     expect(() => anchorScreen({ anchor: [1, 2, 3], features: new Map([["x", [1, 2]]]) })).toThrow(/2 values for 3/);
   });

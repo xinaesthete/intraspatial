@@ -57,6 +57,7 @@ import {
   anchorSampleSeed,
   anchorSamples,
   checkAnchorPermutations,
+  checkAnchorTieTolerance,
   prepareAnchorBlock,
   sliceSample,
   writeAnchorRows,
@@ -187,7 +188,7 @@ export async function anchorNullExceedancesGpu(
 ): Promise<Int32Array> {
   checkAnchorPermutations(permutations);
   const seed = (opts.seed ?? 0) >>> 0;
-  const tieTolerance = opts.tieTolerance ?? ANCHOR_SCREEN_TIE_TOLERANCE;
+  const tieTolerance = checkAnchorTieTolerance(opts.tieTolerance ?? ANCHOR_SCREEN_TIE_TOLERANCE);
   const n = block.nAnchor;
   const exceed = new Int32Array(block.rho.length);
   if (permutations === 0 || block.groups.length === 0) return exceed;
@@ -313,6 +314,7 @@ export async function anchorScreenGpu(
   opts: AnchorScreenOptions & { readonly device?: GPUDevice; readonly shuffle?: AnchorShuffle } = {},
 ): Promise<AnchorScreenResult> {
   const permutations = checkAnchorPermutations(opts.permutations ?? ANCHOR_SCREEN_PERMUTATIONS);
+  if (opts.tieTolerance !== undefined) checkAnchorTieTolerance(opts.tieTolerance);
   const names = [...input.features.keys()];
   const bySample = anchorSamples(input);
   const out = anchorResultTable(names.length, bySample, permutations);
