@@ -43,9 +43,20 @@ bit for bit, and the collagen median to within 4·10⁻⁸ relative (see "Valida
 | bin | `bin` + `fold` | 1 dispatch per channel | Each thread walks runs of 16 pixels and flushes totals, min, max and sum once per label change. Bins go to a workgroup-private histogram when regions × bins ≤ 4088, otherwise to global atomics. |
 | exact | `collect` | 1 dispatch per channel | Appends values in the planned target bins at their offsets. |
 
-For the binned passes, device memory is one chunk per channel, plus labels and support, plus
+Tiles are blocks of chunks (`blockChunks`, default as many as fit 1024 px a side): each block is
+assembled into one dense plane per channel, one mask per distinct support list and one label
+buffer, so each kernel above runs once per block, not once per chunk. A 256² chunk is only ~16
+workgroups for `bin`, and on Leap034/035 the per-chunk dispatches were latency-bound: with 16-chunk
+blocks the bin and exact passes ran 2.2–2.6× faster (6 channels, SIMBA's 300 µm patches). Chunks of
+a block that hold no region are zero, i.e. unlabelled. The f32 tile sums then collect more values
+before each compensated fold, so means move by a few 1e-5 relative (run-to-run atomic order already
+moves them by ~1e-5); counts, CDFs and exact quantiles do not change. `blockChunks: 1` visits chunk
+by chunk, and binds device-resident tiles where they are; in larger blocks they are copied and need
+`COPY_SRC`.
+
+For the binned passes, device memory is one block per channel, plus labels and support, plus
 `rows × bins` u32 and 48 B a row. It does not depend on slide size. The exact pass adds a 4-byte
-buffer per collected value, which can grow with slide size (see "Exact quantiles"). A 520 Mpx resection at 512² chunks streams about 2000 tiles through the same
+buffer per collected value, which can grow with slide size (see "Exact quantiles"). A 520 Mpx resection at 512² chunks streams about 500 blocks through the same
 buffers. Each pass fetches every tile again, so give each source its own `TileCache`, sized to the
 level, or use fixed ranges without the exact pass to read the slide once. Every binding uses at
 most 7 storage buffers.

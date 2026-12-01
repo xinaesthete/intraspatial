@@ -1,8 +1,10 @@
 // Zonal statistics over a pyramid level, tile by tile: every chunk of `level` that can hold a
 // region is loaded (Loader / TileCache), labelled (an uploaded label tile, or polygons rasterised
-// per overlap layer), and binned into ONE accumulator. Device memory is one chunk per channel plus
-// the rows × bins counts, whatever the slide's size: a 520 Mpx resection at 512² chunks is ~2000
-// tiles through the same few buffers.
+// per overlap layer), and binned into ONE accumulator. Chunks are visited in blocks (default
+// 1024 px a side): each block is assembled into one dense plane per channel, so the kernels run
+// once per block. Per-chunk dispatches were latency-bound (a 256² chunk is ~16 workgroups); blocks
+// of 16 such chunks cut the dispatch count 16-fold. Device memory is one block per channel plus the
+// rows × bins counts, whatever the slide's size.
 //
 // Passes over the tiles: a range pass when a channel has auto edges, the bin pass, and the exact
 // pass when exact quantiles are asked for. A tile is fetched once per pass, so give a `cache`
@@ -68,7 +70,10 @@ export interface ZonalTiledOptions {
   readonly quantiles?: readonly number[];
   /** Run the exact second pass for the table's quantiles (which must then include 0.25, 0.5, 0.75). */
   readonly exact?: boolean;
-  /** Called after each tile of each pass. */
+  /** Chunks per side visited as one block: the kernels run once per block, so bigger blocks mean
+   *  fewer, larger dispatches. Default: as many as fit 1024 px (`BLOCK_PX`). `1` visits chunk by chunk. */
+  readonly blockChunks?: number;
+  /** Called after each block of each pass, with the chunks done so far (of those that hold a region). */
   readonly onTile?: (pass: "range" | "bin" | "collect", done: number, total: number) => void;
 }
 
@@ -82,6 +87,18 @@ export interface ZonalTiledResult {
 }
 
 const scratchPool = perDevice((device) => new BufferPool(device));
+
+/** Default block side in pixels: 16 chunks of 256², 4 of 512². */
+const BLOCK_PX = 1024;
+
+/** A block of chunks in level pixels, with the member chunks that hold a region. */
+interface Block {
+  readonly x0: number;
+  readonly y0: number;
+  readonly w: number;
+  readonly h: number;
+  readonly members: ChunkId[];
+}
 
 function sameGrid(a: Multiscale, b: Multiscale, level: number): boolean {
   const da = levelVoxelDims(a, level);
@@ -169,64 +186,163 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
   );
   const dev = acc.device;
   const pool = scratchPool(dev);
-  const chunkBytes = cw * ch * 4;
+
+  // Chunks are visited in blocks of k × k: one dense plane per channel, support list and label
+  // layer per block, so the kernels run once per block rather than once per chunk.
+  const k = opts.blockChunks ?? Math.max(1, Math.min(Math.floor(BLOCK_PX / cw), Math.floor(BLOCK_PX / ch)));
+  if (!Number.isInteger(k) || k < 1) throw new Error(`zonal: blockChunks ${k} is not a positive integer`);
+  const blocks = new Map<string, Block>();
+  for (const id of chunks) {
+    const bx = Math.floor(id.x / k);
+    const by = Math.floor(id.y / k);
+    const key = `${bx}:${by}`;
+    let b = blocks.get(key);
+    if (!b) {
+      const x0 = bx * k * cw;
+      const y0 = by * k * ch;
+      b = { x0, y0, w: Math.min(dLx, x0 + k * cw) - x0, h: Math.min(dLy, y0 + k * ch) - y0, members: [] };
+      blocks.set(key, b);
+    }
+    b.members.push(id);
+  }
+  const blockBytes = k * cw * k * ch * 4;
   const leases: ResidentBuffer[] = [];
   const lease = () => {
-    const l = pool.lease(chunkBytes);
+    const l = pool.lease(blockBytes);
     leases.push(l);
     return l.buffer;
   };
   const planeBufs = channels.map(() => lease());
-  const supportBufs = channels.map((_, c) => (supports[c]!.length ? lease() : undefined));
+  // One mask per distinct support list: channels that share their support rasters share its mask.
+  const rasterIds = new Map<TiledRaster, number>();
+  const listKey = (list: readonly TiledRaster[]) =>
+    list
+      .map((s) => {
+        if (!rasterIds.has(s)) rasterIds.set(s, rasterIds.size);
+        return rasterIds.get(s)!;
+      })
+      .join(",");
+  const supportKeys = supports.map((list) => (list.length ? listKey(list) : undefined));
+  const supportBufs = new Map<string, GPUBuffer>();
+  for (const key of supportKeys) if (key !== undefined && !supportBufs.has(key)) supportBufs.set(key, lease());
   const labelBuf = lease();
+  const scratch = new Float32Array(k * cw * k * ch);
 
-  /** Load chunk `id` and run `fn` once per label layer, with every buffer filled. */
-  const visit = async (id: ChunkId, fn: (tile: ZonalTile) => void) => {
+  /** The extent of a member chunk inside its block. */
+  const place = (b: Block, id: ChunkId) => {
     const [w, h] = chunkVoxelExtent(base, id);
-    const n = w * h;
-    const data = await Promise.all(channels.map((c) => fetch(c.source, id)));
-    const sup = await Promise.all(supports.map((list) => Promise.all(list.map((s) => fetch(s, id)))));
-    const planes: ZonalChannelPlane[] = data.map((tile, c) => {
-      let plane;
-      if (tile.data) {
-        writeView(dev.queue, planeBufs[c]!, tile.data.subarray(0, n));
-        plane = denseRasterPlane(planeBufs[c]!, w, h);
-      } else if (tile.buffer) plane = denseRasterPlane(tile.buffer.buffer, w, h, tile.buffer.offset ?? 0);
-      else throw new Error("zonal: a texture-resident tile cannot be reduced");
-      const list = sup[c]!;
-      let support: RasterMask | undefined;
-      if (list.length === 1 && !list[0]!.data && list[0]!.buffer) {
-        support = { buffer: list[0]!.buffer.buffer, byteOffset: list[0]!.buffer.offset ?? 0, dtype: "f32" };
-      } else if (list.length) {
-        const m = new Float32Array(n);
-        for (const t of list) {
-          if (!t.data) throw new Error("zonal: several support rasters must be host tiles");
-          const d = t.data;
-          for (let i = 0; i < n; i++) if (d[i] !== 0) m[i] = 1;
-        }
-        writeView(dev.queue, supportBufs[c]!, m);
-        support = { buffer: supportBufs[c]!, dtype: "f32" };
+    return { ox: id.x * cw - b.x0, oy: id.y * ch - b.y0, w, h };
+  };
+  const whole = (b: Block, id: ChunkId) =>
+    b.members.length === 1 && id.x * cw === b.x0 && id.y * ch === b.y0 && place(b, id).w === b.w && place(b, id).h === b.h;
+
+  /**
+   * `src` over block `b` as one dense `w × h` f32 plane: chunks outside the block's members are 0.
+   * A block of one chunk binds a device-resident tile where it is; otherwise host tiles are copied
+   * on the host and written once, and device tiles are copied row by row (they need COPY_SRC).
+   */
+  const assemble = async (src: TiledRaster, b: Block, dst: GPUBuffer): Promise<{ buffer: GPUBuffer; offset: number }> => {
+    const tiles = await Promise.all(b.members.map((id) => fetch(src, id)));
+    const t0 = tiles[0]!;
+    if (whole(b, b.members[0]!)) {
+      if (t0.data) {
+        writeView(dev.queue, dst, t0.data.subarray(0, b.w * b.h));
+        return { buffer: dst, offset: 0 };
       }
-      return { plane, support };
+      if (t0.buffer) return { buffer: t0.buffer.buffer, offset: t0.buffer.offset ?? 0 };
+      throw new Error("zonal: a texture-resident tile cannot be reduced");
+    }
+    const n = b.w * b.h;
+    scratch.fill(0, 0, n);
+    const onDevice: [Tile, ChunkId][] = [];
+    tiles.forEach((t, i) => {
+      const id = b.members[i]!;
+      if (!t.data) {
+        if (!t.buffer) throw new Error("zonal: a texture-resident tile cannot be reduced");
+        onDevice.push([t, id]);
+        return;
+      }
+      const { ox, oy, w, h } = place(b, id);
+      for (let y = 0; y < h; y++) scratch.set(t.data.subarray(y * w, y * w + w), (oy + y) * b.w + ox);
     });
+    writeView(dev.queue, dst, scratch.subarray(0, n));
+    if (onDevice.length) {
+      const enc = dev.createCommandEncoder({ label: "zonal:assemble" });
+      for (const [t, id] of onDevice) {
+        const buf = t.buffer!;
+        if (!(buf.buffer.usage & GPUBufferUsage.COPY_SRC)) {
+          throw new Error(`zonal: device-resident tile ${chunkKey(id)} lacks COPY_SRC to join a block; pass blockChunks: 1`);
+        }
+        const { ox, oy, w, h } = place(b, id);
+        for (let y = 0; y < h; y++)
+          enc.copyBufferToBuffer(buf.buffer, (buf.offset ?? 0) + y * w * 4, dst, ((oy + y) * b.w + ox) * 4, w * 4);
+      }
+      dev.queue.submit([enc.finish()]);
+    }
+    return { buffer: dst, offset: 0 };
+  };
+
+  /** Where any of `list` is non-zero, over block `b`, into `dst` (host tiles only, as before). */
+  const supportMask = async (list: readonly TiledRaster[], b: Block, dst: GPUBuffer) => {
+    const n = b.w * b.h;
+    scratch.fill(0, 0, n);
+    for (const s of list) {
+      const tiles = await Promise.all(b.members.map((id) => fetch(s, id)));
+      tiles.forEach((t, i) => {
+        if (!t.data) throw new Error("zonal: several support rasters must be host tiles");
+        const d = t.data;
+        const { ox, oy, w, h } = place(b, b.members[i]!);
+        for (let y = 0; y < h; y++) {
+          const row = (oy + y) * b.w + ox;
+          for (let x = 0; x < w; x++) if (d[y * w + x] !== 0) scratch[row + x] = 1;
+        }
+      });
+    }
+    writeView(dev.queue, dst, scratch.subarray(0, n));
+  };
+
+  /** Load block `b` and run `fn` once per label layer, with every buffer filled. */
+  const visit = async (b: Block, fn: (tile: ZonalTile) => void) => {
+    const { w, h } = b;
+    const planes: ZonalChannelPlane[] = [];
+    for (let c = 0; c < channels.length; c++) {
+      const at = await assemble(channels[c]!.source, b, planeBufs[c]!);
+      planes.push({ plane: denseRasterPlane(at.buffer, w, h, at.offset) });
+    }
+    // Each distinct support list once per block; a single raster is bound as its values (non-zero
+    // is supported, the same rule as the mask).
+    const masks = new Map<string, RasterMask>();
+    for (let c = 0; c < channels.length; c++) {
+      const key = supportKeys[c];
+      if (key === undefined) continue;
+      let mask = masks.get(key);
+      if (!mask) {
+        const list = supports[c]!;
+        const dst = supportBufs.get(key)!;
+        if (list.length === 1) {
+          const at = await assemble(list[0]!, b, dst);
+          mask = { buffer: at.buffer, byteOffset: at.offset, dtype: "f32" };
+        } else {
+          await supportMask(list, b, dst);
+          mask = { buffer: dst, dtype: "f32" };
+        }
+        masks.set(key, mask);
+      }
+      planes[c] = { ...planes[c]!, support: mask };
+    }
 
     if (regionSrc) {
-      const t = await fetch(regionSrc, id);
-      let labels: LabelPlane;
-      if (t.data) {
-        writeView(dev.queue, labelBuf, t.data.subarray(0, n));
-        labels = { buffer: labelBuf, width: w, height: h, dtype: "f32" };
-      } else if (t.buffer) labels = { buffer: t.buffer.buffer, byteOffset: t.buffer.offset ?? 0, width: w, height: h, dtype: "f32" };
-      else throw new Error("zonal: a texture-resident label tile cannot be reduced");
+      const at = await assemble(regionSrc, b, labelBuf);
+      const labels: LabelPlane = { buffer: at.buffer, byteOffset: at.offset, width: w, height: h, dtype: "f32" };
       fn({ labels, channels: planes });
       return;
     }
-    const frame = { width: w, height: h, originX: id.x * cw * sx, originY: id.y * ch * sy, scaleX: sx, scaleY: sy };
+    const frame = { width: w, height: h, originX: b.x0 * sx, originY: b.y0 * sy, scaleX: sx, scaleY: sy };
     for (const layer of layers) {
       const rings = polygonRingBuffers(
-        layer.map((k) => polygons[k]!),
+        layer.map((i) => polygons[i]!),
         frame,
-        layer.map((k) => k + 1),
+        layer.map((i) => i + 1),
       );
       if (rings.count === 0) continue;
       await rasterisePolygonsResident(rings, { buffer: labelBuf, width: w, height: h }, dev);
@@ -236,9 +352,10 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
 
   const pass = async (name: "range" | "bin" | "collect", fn: (tile: ZonalTile) => void) => {
     let done = 0;
-    for (const id of chunks) {
-      await visit(id, fn);
-      opts.onTile?.(name, ++done, chunks.length);
+    for (const b of blocks.values()) {
+      await visit(b, fn);
+      done += b.members.length;
+      opts.onTile?.(name, done, chunks.length);
     }
   };
 
