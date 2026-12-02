@@ -349,7 +349,7 @@ describe("zonal GPU", () => {
     expect(mismatch(pres.histogram.counts, counts)).toBeUndefined();
   });
 
-  it("tiled driver in blocks: chunk by chunk, 2×2 and 3×3 blocks with empty chunks, and device-resident tiles, all agree", async () => {
+  it("tiled driver in blocks: chunk by chunk, 2×2, 3×3 and default blocks with empty chunks, and device-resident tiles with and without COPY_SRC, all agree", async () => {
     const R = 5;
     const { labels, a, b } = scene(9, R);
     // A band with no labels: those chunks hold no region, so 2×2 and 3×3 blocks have empty members.
@@ -381,6 +381,23 @@ describe("zonal GPU", () => {
         },
       },
     });
+    // Device tiles a block cannot copy in: those blocks are visited chunk by chunk.
+    const noCopy = (img: ArrayLike<number>) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId): Promise<Tile> {
+          const { data, w, h } = chunkOf(img, id);
+          const buffer = device.createBuffer({
+            label: "zonal-test:no-copy-tile",
+            size: Math.max(256, Math.ceil(data.byteLength / 256) * 256),
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+          });
+          device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+          const lease = { id: 0, usage: buffer.usage, capacity: buffer.size };
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", buffer: { buffer, byteLength: data.byteLength, lease } };
+        },
+      },
+    });
     const support = Float32Array.from(a, (v) => (v === 0 ? 0 : 1));
     const qs = [0.1, 0.25, 0.5, 0.75, 0.9];
     const opts: ZonalOptions = { regions: R, bins: 64, channels: [{}, { range: [-5, 5] }] };
@@ -392,6 +409,9 @@ describe("zonal GPU", () => {
       [2, host],
       [3, host],
       [2, onDevice],
+      [undefined, host],
+      [undefined, noCopy],
+      [2, noCopy],
     ] as const) {
       const res = await zonalStatsTiled(
         {
@@ -445,5 +465,11 @@ describe("zonal GPU", () => {
       );
       expect(mismatch(pres.histogram.counts, counts), `polygons, blocks of ${blockChunks}`).toBeUndefined();
     }
+    await expect(
+      zonalStatsTiled(
+        { level: 0, regions: { kind: "polygons", polygons: polys }, channels: [{ source: host(b) }], blockChunks: 0 },
+        device,
+      ),
+    ).rejects.toThrow(/blockChunks 0/);
   });
 });

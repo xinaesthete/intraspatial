@@ -51,8 +51,12 @@ blocks the bin and exact passes ran 2.2–2.6× faster (6 channels, SIMBA's 300 
 a block that hold no region are zero, i.e. unlabelled. The f32 tile sums then collect more values
 before each compensated fold, so means move by a few 1e-5 relative (run-to-run atomic order already
 moves them by ~1e-5); counts, CDFs and exact quantiles do not change. `blockChunks: 1` visits chunk
-by chunk, and binds device-resident tiles where they are; in larger blocks they are copied and need
-`COPY_SRC`.
+by chunk, and binds device-resident tiles where they are. In larger blocks they are copied, which
+needs `COPY_SRC`; a block holding a device tile without it is visited chunk by chunk.
+
+Polygons are rasterised in block-local f32 coordinates, so a polygon edge within ~3e-5 px of a pixel
+centre (half an f32 ulp near 1024) may fall either side of it; chunk-local coordinates (up to 256)
+left ~8e-6 px. Integer vertices, such as patch grids, are exact either way.
 
 For the binned passes, device memory is one block per channel, plus labels and support, plus
 `rows × bins` u32 and 48 B a row. It does not depend on slide size. The exact pass adds a 4-byte
