@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { chunkVoxelExtent } from "#src/datasource/multiscale";
 import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
@@ -347,5 +347,149 @@ describe("zonal GPU", () => {
     const counts = new Uint32Array(polys.length * 64);
     per.forEach((h, k) => counts.set(h.counts, k * 64));
     expect(mismatch(pres.histogram.counts, counts)).toBeUndefined();
+  });
+
+  it("tiled driver in blocks: chunk by chunk, 2×2, 3×3 and default blocks with empty chunks, and device-resident tiles with and without COPY_SRC, all agree", async () => {
+    const R = 5;
+    const { labels, a, b } = scene(9, R);
+    // A band with no labels: those chunks hold no region, so 2×2 and 3×3 blocks have empty members.
+    for (let i = 0; i < labels.length; i++) if (i % W >= 32 && i % W < 48) labels[i] = 0;
+    const ms = axisAlignedMultiscale({ voxelDims0: [W, H, 1], chunkShape: [16, 16, 1], levelCount: 1 });
+    const chunkOf = (img: ArrayLike<number>, id: ChunkId) => {
+      const [w, h] = chunkVoxelExtent(ms, id);
+      const data = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = img[(id.y * 16 + y) * W + id.x * 16 + x]!;
+      return { data, w, h };
+    };
+    const host = (img: ArrayLike<number>) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId): Promise<Tile> {
+          const { data, w, h } = chunkOf(img, id);
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", data };
+        },
+      },
+    });
+    const onDevice = (img: ArrayLike<number>) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId): Promise<Tile> {
+          const { data, w, h } = chunkOf(img, id);
+          const buffer = upload(data, "zonal-test:device-tile");
+          const lease = { id: 0, usage: buffer.usage, capacity: buffer.size };
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", buffer: { buffer, byteLength: data.byteLength, lease } };
+        },
+      },
+    });
+    // Device tiles a block cannot copy in: those blocks are visited chunk by chunk.
+    const noCopy = (img: ArrayLike<number>) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId): Promise<Tile> {
+          const { data, w, h } = chunkOf(img, id);
+          const buffer = device.createBuffer({
+            label: "zonal-test:no-copy-tile",
+            size: Math.max(256, Math.ceil(data.byteLength / 256) * 256),
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+          });
+          device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+          const lease = { id: 0, usage: buffer.usage, capacity: buffer.size };
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", buffer: { buffer, byteLength: data.byteLength, lease } };
+        },
+      },
+    });
+    const support = Float32Array.from(a, (v) => (v === 0 ? 0 : 1));
+    const qs = [0.1, 0.25, 0.5, 0.75, 0.9];
+    const opts: ZonalOptions = { regions: R, bins: 64, channels: [{}, { range: [-5, 5] }] };
+    const data: ZonalChannelData[] = [{ values: a, support }, { values: b }];
+    const cpu = zonalHistogramCpu(labels, data, opts);
+    const want = zonalExactQuantiles(cpu, zonalExactPlan(cpu, qs), zonalCollectCpu(labels, data, opts, cpu, zonalExactPlan(cpu, qs)));
+    for (const [blockChunks, src] of [
+      [1, host],
+      [2, host],
+      [3, host],
+      [2, onDevice],
+      [undefined, host],
+      [undefined, noCopy],
+      [2, noCopy],
+    ] as const) {
+      const res = await zonalStatsTiled(
+        {
+          level: 0,
+          regions: { kind: "labels", source: src(labels), regions: R },
+          channels: [
+            { source: src(a), support: [host(support), host(support)], name: "a" },
+            { source: src(b), name: "b", range: [-5, 5] },
+          ],
+          bins: 64,
+          quantiles: qs,
+          exact: true,
+          blockChunks,
+        },
+        device,
+      );
+      expect(diff(res.histogram, cpu, 1e-5), `${blockChunks} ${src.name}`).toBeUndefined();
+      expect(mismatch(res.exact!, want), `${blockChunks} ${src.name}`).toBeUndefined();
+    }
+
+    // Overlapping polygons through 2×2 blocks: polygon k's counts = the golden over its own mask.
+    const sq = (x: number, y: number, s: number) =>
+      polygonDomain([
+        [x, y],
+        [x + s, y],
+        [x + s, y + s],
+        [x, y + s],
+      ]);
+    const polys = [sq(3.2, 2.7, 40), sq(23.1, 12.4, 40), sq(50.5, 30.3, 25.6), sq(60.1, 44.2, 15)];
+    const counts = new Uint32Array(polys.length * 64);
+    polys.forEach((p, k) =>
+      counts.set(
+        zonalHistogramCpu(rasterisePolygonsCpu([p], { width: W, height: H }), [{ values: b }], {
+          regions: 1,
+          bins: 64,
+          channels: [{ range: [-5, 5] }],
+        }).counts,
+        k * 64,
+      ),
+    );
+    for (const blockChunks of [1, 2]) {
+      const pres = await zonalStatsTiled(
+        {
+          level: 0,
+          regions: { kind: "polygons", polygons: polys },
+          channels: [{ source: host(b), range: [-5, 5] }],
+          bins: 64,
+          blockChunks,
+        },
+        device,
+      );
+      expect(mismatch(pres.histogram.counts, counts), `polygons, blocks of ${blockChunks}`).toBeUndefined();
+    }
+    // Blocks charge the u32 visit budget for their member chunks only, as chunk by chunk does:
+    // a sparse slide must not run out of budget on padding.
+    const charged = async (blockChunks: number) => {
+      const spy = vi.spyOn(ZonalAccumulator.prototype, "binTile");
+      try {
+        await zonalStatsTiled(
+          {
+            level: 0,
+            regions: { kind: "polygons", polygons: polys.slice(2) },
+            channels: [{ source: host(b), range: [-5, 5] }],
+            blockChunks,
+          },
+          device,
+        );
+        return spy.mock.calls.reduce((s, [t]) => s + (t.visits ?? t.labels.width * t.labels.height), 0);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    expect(await charged(3)).toBe(await charged(1));
+    await expect(
+      zonalStatsTiled(
+        { level: 0, regions: { kind: "polygons", polygons: polys }, channels: [{ source: host(b) }], blockChunks: 0 },
+        device,
+      ),
+    ).rejects.toThrow(/blockChunks 0/);
   });
 });

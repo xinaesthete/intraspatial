@@ -71,6 +71,9 @@ export interface ZonalChannelPlane {
 export interface ZonalTile {
   readonly labels: LabelPlane;
   readonly channels: readonly ZonalChannelPlane[];
+  /** At most how many of its pixels can carry a label, charged against the u32 visit budget.
+   *  Default `width × height`; a tile padded with known-unlabelled pixels may pass fewer. */
+  readonly visits?: number;
 }
 
 const UNI = /* wgsl */ `
@@ -753,7 +756,10 @@ export class ZonalAccumulator {
     this.checkTile(tile);
     // Every counter is u32 and each binned pixel visit adds at most 1 to any one of them, so
     // keeping the visits under 2^32 is what guarantees no count wraps to a small number.
-    const n = tile.labels.width * tile.labels.height;
+    const n = tile.visits ?? tile.labels.width * tile.labels.height;
+    if (!(Number.isInteger(n) && n >= 0 && n <= tile.labels.width * tile.labels.height)) {
+      throw new Error(`zonal: tile visits ${n} is not an integer in 0..width × height`);
+    }
     if (this.visits + n > 0xffffffff) {
       throw new Error(`zonal: an accumulator bins at most 2^32 − 1 pixel visits (tiles × layers); this tile would make ${this.visits + n}`);
     }
