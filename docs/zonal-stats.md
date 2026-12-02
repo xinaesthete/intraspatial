@@ -30,7 +30,7 @@ bit for bit, and the collagen median to within 4·10⁻⁸ relative (see "Valida
 | Support | Per channel, any number of rasters, OR'd as `!= 0`. For example, LA-ICP-MS tissue is "any of the five metals non-zero". |
 | Edges | Per channel, and fixed **before** binning, because tiles add into the same counts. A fixed range takes one pass. Auto range takes an extra min/max pass over every region's values, then R1's edge rule. |
 | Binning | R1's f32 rule, via the shared `HIST_BIN_WGSL`. Counts, CDF, totals and edges match the golden **exactly**. |
-| Limits | Counters are u32. One accumulator bins at most 2³² − 1 pixel visits (tiles × layers); `binTile` throws before exceeding it, and `zonalMerge` refuses sums past 2³² − 1. Every binding (counts, totals, exact-pass table and buffer) is checked against `maxStorageBufferBindingSize` before anything is allocated. |
+| Limits | Counters are u32. One accumulator bins at most 2³² − 1 pixel visits (tiles × layers); `binTile` throws before exceeding it. A tile may pass `visits`, a bound on its pixels that can carry a label: the tiled driver charges a block only for the member chunks each layer meets, the same as chunk by chunk, and `zonalMerge` refuses sums past 2³² − 1. Every binding (counts, totals, exact-pass table and buffer) is checked against `maxStorageBufferBindingSize` before anything is allocated. |
 | Moments | min and max are exact (ordered-u32 atomics). The sum is f32 within a tile, then compensated across tiles (TwoSum `(hi, lo)`), so its error does not grow with tile count. |
 | Quantiles | Binned: R1's `histogramQuantile`, within one bin width under R1's bracketing condition. Exact: see below. |
 

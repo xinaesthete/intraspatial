@@ -147,16 +147,34 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
   // Which chunks can hold a region, and how many regions there are.
   let regions: number;
   let layers: number[][] = [];
+  // Polygons: the overlap layers whose boxes meet each chunk, by chunk key.
+  const touching = new Map<string, Set<number>>();
   let chunks: ChunkId[];
   const polygons = opts.regions.kind === "polygons" ? opts.regions.polygons : [];
   if (opts.regions.kind === "polygons") {
     regions = polygons.length;
     if (regions === 0) throw new Error("zonal: no polygons");
     layers = polygonLayers(polygons);
-    chunks = all.filter((id) => {
-      const [x0, y0, x1, y1] = [id.x * cw * sx, id.y * ch * sy, (id.x + 1) * cw * sx, (id.y + 1) * ch * sy];
-      return polygons.some(({ bbox: b }) => b[0] < x1 && b[2] > x0 && b[1] < y1 && b[3] > y0);
+    // Chunk x meets a box when b0 < (x + 1)·W and b2 > x·W (W = a chunk's level-0 width).
+    const span = (lo: number, hi: number, size: number, n: number): [number, number] => [
+      Math.max(0, Math.floor(lo / size)),
+      Math.min(n - 1, Math.ceil(hi / size) - 1),
+    ];
+    layers.forEach((layer, li) => {
+      for (const p of layer) {
+        const b = polygons[p]!.bbox;
+        const [x0, x1] = span(b[0], b[2], cw * sx, counts[0]);
+        const [y0, y1] = span(b[1], b[3], ch * sy, counts[1]);
+        for (let y = y0; y <= y1; y++)
+          for (let x = x0; x <= x1; x++) {
+            const key = chunkKey({ level, x, y, z: 0 });
+            let set = touching.get(key);
+            if (!set) touching.set(key, (set = new Set()));
+            set.add(li);
+          }
+      }
     });
+    chunks = all.filter((id) => touching.has(chunkKey(id)));
   } else {
     const src = opts.regions.source;
     let max = 0;
@@ -307,6 +325,18 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     /** Run `fn` over block `b`, once per label layer, with every buffer filled from `tiles`. */
     const visitTiles = async (b: Block, tiles: Map<TiledRaster, Tile[]>, fn: (tile: ZonalTile) => void) => {
       const { w, h } = b;
+      // Only member chunks can carry a label (the rest of the block is zero), and a polygon layer
+      // only the members its boxes meet: just those count against the u32 visit budget, the same
+      // budget as chunk by chunk.
+      const visits = (layer?: number) => {
+        let n = 0;
+        for (const id of b.members) {
+          if (layer !== undefined && !touching.get(chunkKey(id))?.has(layer)) continue;
+          const p = place(b, id);
+          n += p.w * p.h;
+        }
+        return n;
+      };
       const planes: ZonalChannelPlane[] = channels.map((c, i) => {
         const at = assemble(tiles.get(c.source)!, b, planeBufs[i]!);
         return { plane: denseRasterPlane(at.buffer, w, h, at.offset) };
@@ -340,11 +370,13 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
       if (regionSrc) {
         const at = assemble(tiles.get(regionSrc)!, b, labelBuf);
         const labels: LabelPlane = { buffer: at.buffer, byteOffset: at.offset, width: w, height: h, dtype: "f32" };
-        fn({ labels, channels: planes });
+        fn({ labels, channels: planes, visits: visits() });
         return;
       }
       const frame = { width: w, height: h, originX: b.x0 * sx, originY: b.y0 * sy, scaleX: sx, scaleY: sy };
-      for (const layer of layers) {
+      for (const [li, layer] of layers.entries()) {
+        const n = visits(li);
+        if (n === 0) continue;
         const rings = polygonRingBuffers(
           layer.map((i) => polygons[i]!),
           frame,
@@ -352,7 +384,7 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
         );
         if (rings.count === 0) continue;
         await rasterisePolygonsResident(rings, { buffer: labelBuf, width: w, height: h }, dev);
-        fn({ labels: { buffer: labelBuf, width: w, height: h, dtype: "u32" }, channels: planes });
+        fn({ labels: { buffer: labelBuf, width: w, height: h, dtype: "u32" }, channels: planes, visits: n });
       }
     };
 

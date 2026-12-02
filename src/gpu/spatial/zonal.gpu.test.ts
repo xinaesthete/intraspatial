@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { chunkVoxelExtent } from "#src/datasource/multiscale";
 import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
@@ -465,6 +465,26 @@ describe("zonal GPU", () => {
       );
       expect(mismatch(pres.histogram.counts, counts), `polygons, blocks of ${blockChunks}`).toBeUndefined();
     }
+    // Blocks charge the u32 visit budget for their member chunks only, as chunk by chunk does:
+    // a sparse slide must not run out of budget on padding.
+    const charged = async (blockChunks: number) => {
+      const spy = vi.spyOn(ZonalAccumulator.prototype, "binTile");
+      try {
+        await zonalStatsTiled(
+          {
+            level: 0,
+            regions: { kind: "polygons", polygons: polys.slice(2) },
+            channels: [{ source: host(b), range: [-5, 5] }],
+            blockChunks,
+          },
+          device,
+        );
+        return spy.mock.calls.reduce((s, [t]) => s + (t.visits ?? t.labels.width * t.labels.height), 0);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    expect(await charged(3)).toBe(await charged(1));
     await expect(
       zonalStatsTiled(
         { level: 0, regions: { kind: "polygons", polygons: polys }, channels: [{ source: host(b) }], blockChunks: 0 },
