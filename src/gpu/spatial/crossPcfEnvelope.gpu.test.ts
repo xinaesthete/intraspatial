@@ -152,6 +152,23 @@ describe("crossPCFEnvelopeGpu — edge cases the CPU runner defines", () => {
     expect(Math.abs(gpu.observed[0]! - cpu.observed[0]!) / cpu.observed[0]!).toBeLessThan(1e-4);
   });
 
+  it("promotes a weight whose rounded payload overflows its tier", async () => {
+    // Clipped area 1 and π·rMax² just under 2^14: ratio·2^16 rounds up to 2^30.
+    const a: CellCloud = { xs: [0.5], ys: [0.5] };
+    const b: CellCloud = { xs: [0.6], ys: [0.5] };
+    const p: PcfEnvelopeParams = {
+      bbox: [0, 0, 1, 1],
+      rMax: 72.21626669190894,
+      nBins: 1,
+      edgeCorrected: true,
+      shifts: Array.from({ length: 19 }, () => [0, 0] as [number, number]),
+    };
+    const cpu = cpuCurves(a, b, p);
+    const gpu = await crossPCFEnvelopeGpu(a, b, p);
+    expect(cpu.observed[0]!).toBeCloseTo(1, 6);
+    expect(gpu.observed[0]!).toBeCloseTo(1, 3);
+  });
+
   it("decides observed membership on world coordinates, with a non-zero origin", async () => {
     // Eroded window starts at x = 10; the stray B sits one ulp below it. (x + 100) − 100 rounds to 10.
     const justOutside = 9.999999999999998;

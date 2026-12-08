@@ -401,12 +401,18 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   // sliver of an annulus can have a ratio in the tens of thousands, and saturating it would bias g.
   // Each weight is encoded on its own scale (see `addWeighted`), into its own sum, so one
   // sliver-of-an-annulus weight never costs the others precision and none is saturated.
+  const PAYLOAD_LIMIT = 2 ** 30;
   const weights = new Uint32Array(nAnch * nBins);
   for (let i = 0; i < weights.length; i++) {
     const ratio = inv[i]! / invFull[i % nBins]!;
-    if (ratio < 2 ** 14) weights[i] = Math.round(ratio * FIXED_ONE);
-    else if (ratio < 2 ** 30) weights[i] = (0x40000000 | Math.round(ratio)) >>> 0;
-    else if (ratio < 2 ** 46) weights[i] = (0x80000000 | Math.round(ratio / FIXED_ONE)) >>> 0;
+    // Pick the tier by the *rounded* payload, so a ratio just under a boundary that rounds up to
+    // 2^30 moves to the next tier instead of spilling into the tier bits.
+    const q0 = Math.round(ratio * FIXED_ONE);
+    const q1 = Math.round(ratio);
+    const q2 = Math.round(ratio / FIXED_ONE);
+    if (q0 < PAYLOAD_LIMIT) weights[i] = q0;
+    else if (q1 < PAYLOAD_LIMIT) weights[i] = (0x40000000 | q1) >>> 0;
+    else if (q2 < PAYLOAD_LIMIT) weights[i] = (0x80000000 | q2) >>> 0;
     else throw new Error(`crossPCFMatrixEnvelopeGpu: an edge-correction weight ratio of ${ratio} is past 2^46; lower rMax`);
   }
 
