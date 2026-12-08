@@ -135,6 +135,23 @@ describe("crossPCFEnvelopeGpu — edge cases the CPU runner defines", () => {
     expect(gpu.observed[0]!).toBeCloseTo(1, 3);
   });
 
+  it("keeps full precision on ordinary weights when another bin's weight is huge", async () => {
+    // The outer bin's annulus is clipped to a sliver (ratio near 2^32 under a shared scale); the
+    // pair sits in the inner bin, whose weight must not lose precision for it.
+    const a: CellCloud = { xs: [0.5], ys: [0.133929596215561] };
+    const b: CellCloud = { xs: [0.5], ys: [0.5] };
+    const p: PcfEnvelopeParams = {
+      bbox: [0, 0, 1, 1],
+      rMax: 2,
+      nBins: 2,
+      edgeCorrected: true,
+      shifts: Array.from({ length: 19 }, () => [0, 0] as [number, number]),
+    };
+    const cpu = cpuCurves(a, b, p);
+    const gpu = await crossPCFEnvelopeGpu(a, b, p);
+    expect(Math.abs(gpu.observed[0]! - cpu.observed[0]!) / cpu.observed[0]!).toBeLessThan(1e-4);
+  });
+
   it("forwards roiArea, refuses a self-pair, an empty eroded A and a fractional batch", async () => {
     const rnd = mulberry32(21);
     const a = clusters(10, 5, 5, 100, rnd).cloud;

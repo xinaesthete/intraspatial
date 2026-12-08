@@ -29,11 +29,11 @@
 //
 // Edge-corrected weights `1/A_k(x_a)` are per anchor and per bin, and core WGSL has no float
 // atomics. Each weight is stored as the RATIO to the full annulus, `A_full / A_k(x_a) ≥ 1`, in
-// fixed point — 16 fractional bits, fewer only when some ratio would not fit a u32 (an annulus
-// clipped to a sliver), never saturated — and accumulated into a 64-bit integer (two u32 words, carry propagated from
+// 16.16 fixed point — or, for the rare large ratio (an annulus clipped to a sliver), on a coarser
+// scale into a separate sum, so no weight is saturated or costs another precision — and accumulated into a 64-bit integer (two u32 words, carry propagated from
 // the returned old value). Integer addition is associative, so the total does not depend on thread
 // order: two runs give identical curves, which float atomics would not. The quantisation is at most
-// 2^-17 relative per weight — four orders below the f32 bin-classification tolerance the parity
+// 2^-15 relative per weight — well below the f32 bin-classification tolerance the parity
 // tests already state for `crossPcf.ts`. Without edge correction every ratio is exactly 1 and the
 // sums are exact pair counts.
 //
@@ -65,6 +65,7 @@ const WG = 64;
 /** Bins a thread can histogram in registers. */
 export const MAX_ENVELOPE_BINS = 64;
 const UNI_WORDS = 32;
+const FIXED_ONE = 65536;
 
 const SHADER = /* wgsl */ `
 struct Uni {
@@ -126,11 +127,19 @@ fn mul64(a: u32, b: u32) -> vec2u {
 }
 
 // 64-bit atomic add from two u32 atomics: the low word's returned old value says whether it carried.
-fn add64(slot: u32, v: vec2u) {
-  let old = atomicAdd(&acc[2u * slot], v.x);
+// Each (pair, bin) has three 64-bit sums, one per weight scale (see addWeighted).
+fn add64(word: u32, v: vec2u) {
+  let old = atomicAdd(&acc[word], v.x);
   let carry = select(0u, 1u, old > 0xffffffffu - v.x);
   let h = v.y + carry;
-  if (h != 0u) { atomicAdd(&acc[2u * slot + 1u], h); }
+  if (h != 0u) { atomicAdd(&acc[word + 1u], h); }
+}
+
+// A weight word's top two bits pick its scale: 0 = ratio·2^16, 1 = ratio, 2 = ratio·2^-16, each
+// into its own sum, so every ratio below 2^46 keeps a relative rounding error of at most 2^-15.
+fn addWeighted(slot: u32, count: u32, w: u32) {
+  let tier = w >> 30u;
+  add64(6u * slot + 2u * tier, mul64(count, w & 0x3fffffffu));
 }
 
 @compute @workgroup_size(${WG})
@@ -191,7 +200,7 @@ fn pairs(@builtin(global_invocation_id) gid: vec3u) {
     }
     let base = ((sl * N + a) * N + b) * U.nBins;
     for (var k = 0u; k < U.nBins; k = k + 1u) {
-      if (hist[k] != 0u) { add64(base + k, mul64(hist[k], ints[U.oW + t * U.nBins + k])); }
+      if (hist[k] != 0u) { addWeighted(base + k, hist[k], ints[U.oW + t * U.nBins + k]); }
     }
   }
 }
@@ -384,13 +393,16 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   for (let k = 0; k < nBins; k++) invFull[k] = 1 / (Math.PI * ((k + 1) * (k + 1) - k * k) * dr * dr);
   // Fixed point with as many fractional bits (up to 16) as the largest ratio leaves room for: a
   // sliver of an annulus can have a ratio in the tens of thousands, and saturating it would bias g.
-  let maxRatio = 1;
-  for (let i = 0; i < inv.length; i++) maxRatio = Math.max(maxRatio, inv[i]! / invFull[i % nBins]!);
-  const fracBits = Math.min(16, Math.floor(Math.log2(0xffffffff / maxRatio)));
-  if (fracBits < 0) throw new Error(`crossPCFMatrixEnvelopeGpu: an edge-correction weight ratio of ${maxRatio} does not fit; lower rMax`);
-  const FIXED_ONE = 2 ** fracBits;
+  // Each weight is encoded on its own scale (see `addWeighted`), into its own sum, so one
+  // sliver-of-an-annulus weight never costs the others precision and none is saturated.
   const weights = new Uint32Array(nAnch * nBins);
-  for (let i = 0; i < weights.length; i++) weights[i] = Math.round((inv[i]! / invFull[i % nBins]!) * FIXED_ONE);
+  for (let i = 0; i < weights.length; i++) {
+    const ratio = inv[i]! / invFull[i % nBins]!;
+    if (ratio < 2 ** 14) weights[i] = Math.round(ratio * FIXED_ONE);
+    else if (ratio < 2 ** 30) weights[i] = (0x40000000 | Math.round(ratio)) >>> 0;
+    else if (ratio < 2 ** 46) weights[i] = (0x80000000 | Math.round(ratio / FIXED_ONE)) >>> 0;
+    else throw new Error(`crossPCFMatrixEnvelopeGpu: an edge-correction weight ratio of ${ratio} is past 2^46; lower rMax`);
+  }
 
   // ---- (type, cell) grid over the unshifted cells ---------------------------------------------
   let cols: number;
@@ -443,7 +455,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
 
   // ---- dispatch, in batches of simulations -----------------------------------------------------
   const total = sims + 1;
-  const perSimWords = N * N * nBins * 2;
+  const perSimWords = N * N * nBins * 6;
   const batchCap = Math.max(
     1,
     Math.min(p.simsPerBatch ?? 64, Math.floor((64 * 1024 * 1024) / (4 * perSimWords)), total, MAX_WORKGROUPS_PER_DIM),
@@ -560,7 +572,11 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
             const src = ((sl * N + a) * N + b) * nBins;
             const dst = ((a * N + b) * total + s) * nBins;
             for (let k = 0; k < nBins; k++) {
-              const sum = (acc[2 * (src + k) + 1]! * 4294967296 + acc[2 * (src + k)]!) / FIXED_ONE;
+              const w = 6 * (src + k);
+              const sum =
+                (acc[w + 1]! * 4294967296 + acc[w]!) / FIXED_ONE +
+                (acc[w + 3]! * 4294967296 + acc[w + 2]!) +
+                (acc[w + 5]! * 4294967296 + acc[w + 4]!) * FIXED_ONE;
               curves[dst + k] = den > 0 ? (sum * invFull[k]!) / den : 0;
             }
           }

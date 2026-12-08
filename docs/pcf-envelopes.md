@@ -50,7 +50,7 @@ carries BH q-values over the tested ordered pairs; colour or filter by `q`, not 
 One kernel computes every ordered pair for every simulation: each type gets its own shift per
 simulation, and pair (a, b) holds a fixed and moves b — one draw of the single-pair null for every
 pair at once. Row 0 is the zero shift, so the observed curve comes from the same kernel. Sums are
-64-bit fixed point (16.16 weight ratios), so results are bit-for-bit reproducible; the parity test
+64-bit fixed point (weight ratios in 16.16, with coarser scales in separate sums for slivers of annuli), so results are bit-for-bit reproducible; the parity test
 checks every null curve against the CPU runner given the same shifts.
 
 `pnpm bench:pcf-envelope` on the CI's software Vulkan (lavapipe, i.e. on the CPU): 20,000 cells, 10
