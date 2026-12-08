@@ -48,8 +48,39 @@
 // is one ordinary cross-PCF pass against a rebuilt bucket grid, and the estimator applied to the
 // shifted pattern is the SAME estimator applied to the observed one. No metric changes between
 // observed and null, which is the trap in implementing this via toroidal distances instead.
+//
+// ## Non-rectangular windows: the eroded-window shift, and what it gives up
+//
+// The torus needs a rectangle. On a drawn region, a tissue mask or anything with concavity, wrapping
+// B round the bounding box drops chunks of it into ground that was never tissue and throws away
+// whatever lands in the concavity, so each null pattern is a patchwork whose B count varies from
+// shift to shift — a different kind of pattern from the observed B, biased in a direction nobody can
+// state in advance. Clipping a torus shift to the domain is therefore NOT offered.
+//
+// For those windows the shift is the **eroded-window** form (spatstat `rshift(edge = "erode")`):
+// shifts are uniform in a disc of radius `maxShift = R`, nothing wraps, and BOTH the observed and
+// the null curves are measured only on `W ⊖ R`, the part of W at least R from its edge
+// (`domainMorphology.ts`). Every B cell that can be shifted into `W ⊖ R` came from inside W, so no
+// cell is invented and none is lost, and observed and null use one window and one set of edge
+// weights. That makes it a valid test of association — **of the cells in the eroded window**. The
+// compromise, and it is a real one, must travel with every number this produces:
+//
+//   - **The edge band is not analysed.** Anchors and partners within R of the boundary are dropped
+//     from the observed curve too, not only from the null. When the biology is AT the boundary — a
+//     tumour margin, an invasive front — this answers a question about the interior instead.
+//   - **R has to beat the association scale.** A shift shorter than the range over which A and B
+//     are associated leaves part of the association in every null pattern, and the test loses
+//     power (it does not gain false positives: the band widens toward the observed). R ≳ 2·rMax is a
+//     sensible floor; it is not chosen for you, because it trades directly against the band.
+//   - **Thin or very concave tissue may leave too little.** `window.area / window.domainArea`
+//     reports what survived; a window that is mostly edge says so rather than producing a band.
+//   - The raster erosion of a polygon or mask is conservative by up to one pixel diagonal.
+//
+// A result carries `window` so a caller can show which construction produced the band, what it
+// covered, and the caveat in words.
 
-import { annulusAreasInto } from "./edgeCorrection";
+import { type Domain, domainArea, domainContains, inverseAnnulusAreas, rectDomain } from "./domain";
+import { erodeDomain } from "./domainMorphology";
 import type { GlobalEnvelope } from "./envelope";
 import { globalRankEnvelope } from "./envelope";
 import { mulberry32 } from "./kernelAnalysis";
@@ -63,18 +94,54 @@ export type PcfNullModel =
    *  correct for nested or exchangeable subsets, wrong for two distinct self-clustered types. */
   | "label";
 
+/** How the shift null treats the window's edge. See the header. */
+export type PcfShiftEdge =
+  /** Wrap B round the rectangle. Rect windows only; analyses the whole window. */
+  | { readonly edge: "torus" }
+  /** Shift by at most `maxShift`, no wrap, measure only on `W ⊖ maxShift`. Any window; drops the
+   *  edge band. `pixel` is the raster size the erosion of a polygon uses (`domainMorphology.ts`). */
+  | { readonly edge: "erode"; readonly maxShift: number; readonly pixel?: number };
+
+/** What the curves were measured over, so the band can be shown with the construction behind it. */
+export interface PcfEnvelopeWindow {
+  /** `"none"` for the label null, which moves nothing. */
+  readonly edge: "torus" | "erode" | "none";
+  readonly maxShift?: number;
+  /** The window the observed and null curves were both measured on: `W`, or `W ⊖ maxShift`. */
+  readonly window: Domain;
+  /** Its geometric area, the area of the full domain, and their ratio is how much of the tissue was
+   *  tested. (A `roiArea` override changes ρ_B only, not these.) */
+  readonly area: number;
+  readonly domainArea: number;
+  /** Plain-language statement of the compromise, for display beside the band. Absent when there is
+   *  none to state (torus on a rectangle, label null). */
+  readonly caveat?: string;
+}
+
 export interface PcfEnvelopeParams {
   /** ROI `[minX, minY, maxX, maxY]`. The clipping rectangle when `edgeCorrected`, and the torus the
-   *  shift null wraps around. */
-  readonly bbox: readonly [number, number, number, number];
+   *  shift null wraps around. Required unless `domain` is given. */
+  readonly bbox?: readonly [number, number, number, number];
+  /** A non-rectangular window (polygon, mask). Cells outside it are dropped. A non-rect domain
+   *  needs `shift: { edge: "erode", maxShift }` for the shift null — the choice is not made for you,
+   *  because it decides what is analysed (see the header). */
+  readonly domain?: Domain;
   readonly rMax: number;
   readonly nBins: number;
-  /** Area for ρ_B. Defaults to the bbox area. */
+  /** Area for ρ_B. Defaults to the window's area. Ignored by the eroded-window shift, which must
+   *  use the eroded window's own area. */
   readonly roiArea?: number;
-  /** Clip each anchor's annulus to the bbox (eq 8). Matches `crossPCFMatrixBinned`. */
+  /** Clip each anchor's annulus to the window (eq 8). Matches `crossPCFMatrixBinned`. Default: on
+   *  when a `domain` is given, off for a bare `bbox` (as in `pcf.ts`). */
   readonly edgeCorrected?: boolean;
   /** Default `"shift"`. */
   readonly nullModel?: PcfNullModel;
+  /** Default `{ edge: "torus" }`, which needs a rectangular window. */
+  readonly shift?: PcfShiftEdge;
+  /** Explicit shift vectors, one per simulation, in place of random draws — for reproducing a run
+   *  exactly and for checking another implementation against this one. Under the torus each is
+   *  taken modulo the window; under erode it must lie within `maxShift`. */
+  readonly shifts?: readonly (readonly [number, number])[];
   /** Null curves to simulate. 199 gives a smallest attainable p of 0.005 at α=0.05. */
   readonly simulations?: number;
   readonly alpha?: number;
@@ -94,10 +161,23 @@ export interface PcfEnvelopeResult {
   /** `"label"`: unordered pairs in A ∪ B rescanned per simulation. `"shift"`: A–B pairs found in the
    *  observed pass, as an indication of the per-simulation cost. */
   readonly pairs: number;
+  /** Cells the observed curve was measured on: inside the window, and for the eroded-window shift
+   *  inside `W ⊖ maxShift`. */
   readonly nA: number;
   readonly nB: number;
+  readonly window: PcfEnvelopeWindow;
   /** Milliseconds spent simulating. */
   readonly simulateMs: number;
+}
+
+/** The caveat an eroded-window result carries, worded for a reader of the chart. */
+export function erodedWindowCaveat(maxShift: number, area: number, fullArea: number): string {
+  const pct = fullArea > 0 ? Math.round((100 * area) / fullArea) : 0;
+  return (
+    `Eroded-window shift null: tested only on the ${pct}% of the region at least ${maxShift} from its edge, ` +
+    `for both the observed curve and the band. Association at the boundary itself is not tested, and ` +
+    `association over distances beyond ${maxShift} weakens the test.`
+  );
 }
 
 /** A simulation in progress. Built once (the expensive part is the neighbour structure), then driven
@@ -117,6 +197,9 @@ export interface PcfEnvelopeRunner {
   readonly nB: number;
   /** Simulations completed so far. */
   readonly done: number;
+  /** The null curves simulated so far, in order. For drawing a fan of them, and for checking
+   *  another implementation curve for curve. */
+  readonly simulated: readonly Float64Array[];
   /** Run up to `n` more simulations; returns the new `done`. */
   step(n: number): number;
   /** Envelope over the simulations run so far. Throws if too few for `alpha`. */
@@ -127,45 +210,141 @@ export interface PcfEnvelopeRunner {
 interface Prepared {
   observed: Float64Array;
   pairs: number;
+  /** Cells the observed curve was measured on. */
+  nA: number;
+  nB: number;
   simulate(out: Float64Array): void;
 }
 
 const DEFAULT_MAX_PAIRS = 40_000_000;
 
-/** Reciprocal clipped annulus areas for every anchor, `[i*nBins + k]`. The anchor never moves under
- *  either null, so this is computed once and shared by every simulation. */
-function anchorWeights(
+/** Reciprocal clipped annulus areas for every anchor, `[i*nBins + k]`, against `window` — or the
+ *  full annulus everywhere when not edge-corrected. The anchor never moves under either null, so
+ *  this is computed once and shared by every simulation. */
+export function anchorWeights(
   xs: ArrayLike<number>,
   ys: ArrayLike<number>,
   n: number,
-  p: PcfEnvelopeParams,
-  minX: number,
-  minY: number,
-  maxX: number,
-  maxY: number,
+  window: Domain,
+  rMax: number,
+  nBins: number,
+  edgeCorrected: boolean,
 ): Float64Array {
-  const B = p.nBins;
-  const dr = p.rMax / B;
+  const B = nBins;
+  const dr = rMax / B;
   const inv = new Float64Array(n * B);
-  const full = new Float64Array(B);
-  for (let k = 0; k < B; k++) {
-    const r0 = k * dr;
-    const r1 = r0 + dr;
-    full[k] = 1 / (Math.PI * (r1 * r1 - r0 * r0));
+  if (!edgeCorrected) {
+    for (let k = 0; k < B; k++) {
+      const r0 = k * dr;
+      const r1 = r0 + dr;
+      const w = 1 / (Math.PI * (r1 * r1 - r0 * r0));
+      for (let i = 0; i < n; i++) inv[i * B + k] = w;
+    }
+    return inv;
   }
-  const scratch = new Float64Array(B);
-  for (let i = 0; i < n; i++) {
-    const x = xs[i]!;
-    const y = ys[i]!;
-    const interior = !p.edgeCorrected || (x - minX >= p.rMax && maxX - x >= p.rMax && y - minY >= p.rMax && maxY - y >= p.rMax);
-    if (interior) {
-      inv.set(full, i * B);
-    } else {
-      annulusAreasInto(scratch, x, y, dr, B, minX, minY, maxX, maxY);
-      for (let k = 0; k < B; k++) inv[i * B + k] = scratch[k]! > 0 ? 1 / scratch[k]! : 0;
+  const weights = inverseAnnulusAreas(window, rMax, B);
+  for (let i = 0; i < n; i++) inv.set(weights(xs[i]!, ys[i]!), i * B);
+  return inv;
+}
+
+/** A point uniform in the disc of radius `r`. */
+export function discShift(r: number, rnd: () => number): [number, number] {
+  const rho = r * Math.sqrt(rnd());
+  const th = 2 * Math.PI * rnd();
+  return [rho * Math.cos(th), rho * Math.sin(th)];
+}
+
+/** The window an envelope is measured over and how its shift treats the edge — shared by the CPU
+ *  runner and the GPU path so the two cannot disagree on what was tested. */
+export interface ResolvedEnvelopeWindow {
+  /** The full window: cells outside it are dropped. */
+  readonly domain: Domain;
+  readonly isRect: boolean;
+  readonly edge: PcfShiftEdge;
+  /** Where observed and null are measured: `domain`, or its erosion. */
+  readonly measured: Domain;
+  readonly measuredArea: number;
+  readonly domainArea: number;
+  readonly edgeCorrected: boolean;
+  readonly info: PcfEnvelopeWindow;
+}
+
+export function resolveEnvelopeWindow(
+  p: Pick<PcfEnvelopeParams, "bbox" | "domain" | "shift" | "edgeCorrected" | "roiArea">,
+  nullModel: PcfNullModel,
+  who: string,
+): ResolvedEnvelopeWindow {
+  const domain = p.domain ?? (p.bbox ? rectDomain(p.bbox) : undefined);
+  if (!domain) throw new Error(`${who}: give a \`bbox\` or a \`domain\``);
+  const isRect = domain.kind === "rect";
+  const edgeCorrected = p.edgeCorrected ?? p.domain !== undefined;
+  const edge = p.shift ?? { edge: "torus" as const };
+  const fullArea = domainArea(domain);
+  if (nullModel === "label") {
+    const area = p.roiArea ?? fullArea;
+    return {
+      domain,
+      isRect,
+      edge,
+      measured: domain,
+      measuredArea: area,
+      domainArea: fullArea,
+      edgeCorrected,
+      info: { edge: "none", window: domain, area: fullArea, domainArea: fullArea },
+    };
+  }
+  if (edge.edge === "torus") {
+    if (!isRect) {
+      throw new Error(
+        `${who}: the torus shift needs a rectangular window; for a ${domain.kind} pass shift: { edge: "erode", maxShift } ` +
+          "(it tests only the part of the region at least maxShift from its edge)",
+      );
+    }
+    const area = p.roiArea ?? fullArea;
+    return {
+      domain,
+      isRect,
+      edge,
+      measured: domain,
+      measuredArea: area,
+      domainArea: fullArea,
+      edgeCorrected,
+      info: { edge: "torus", window: domain, area: fullArea, domainArea: fullArea },
+    };
+  }
+  if (!(edge.maxShift > 0)) throw new Error(`${who}: maxShift must be positive`);
+  const measured = erodeDomain(domain, edge.maxShift, { pixel: edge.pixel });
+  const area = domainArea(measured);
+  return {
+    domain,
+    isRect,
+    edge,
+    measured,
+    measuredArea: area,
+    domainArea: fullArea,
+    edgeCorrected,
+    info: {
+      edge: "erode",
+      maxShift: edge.maxShift,
+      window: measured,
+      area,
+      domainArea: fullArea,
+      caveat: erodedWindowCaveat(edge.maxShift, area, fullArea),
+    },
+  };
+}
+
+/** The cells of `c` inside `d`, as typed arrays. */
+function inside(c: CellCloud, d: Domain): { xs: Float64Array; ys: Float64Array } {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < c.xs.length; i++) {
+    if (domainContains(d, c.xs[i]!, c.ys[i]!)) {
+      xs.push(c.xs[i]!);
+      ys.push(c.ys[i]!);
     }
   }
-  return inv;
+  return { xs: Float64Array.from(xs), ys: Float64Array.from(ys) };
 }
 
 /** A flat CSR bucket grid, rebuilt in place each simulation. Array-of-arrays would allocate `cols*rows`
@@ -197,29 +376,49 @@ class BucketGrid {
   }
 }
 
-export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelopeParams): PcfEnvelopeRunner {
-  const nA = a.xs.length;
-  const nB = b.xs.length;
-  if (nA === 0 || nB === 0) throw new Error("crossPCFEnvelope: both populations must be non-empty");
+export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvelopeParams): PcfEnvelopeRunner {
+  if (a0.xs.length === 0 || b0.xs.length === 0) throw new Error("crossPCFEnvelope: both populations must be non-empty");
   const nullModel = p.nullModel ?? "shift";
-  if (a.xs === b.xs && a.ys === b.ys) {
+  if (a0.xs === b0.xs && a0.ys === b0.ys) {
     throw new Error("crossPCFEnvelope: A and B are the same population — neither null has content for a self-pair");
   }
+  const win = resolveEnvelopeWindow(p, nullModel, "crossPCFEnvelope");
+  // As in `pcf.ts`: an explicit domain drops the cells outside it; a bare bbox drops nothing.
+  const a = p.domain ? inside(a0, win.domain) : a0;
+  const b = p.domain ? inside(b0, win.domain) : b0;
+  const b0In = b;
+  const nA = a.xs.length;
+  const nB = b.xs.length;
+  if (nA === 0 || nB === 0) throw new Error("crossPCFEnvelope: no cells of A or B inside the domain");
 
-  const [minX, minY, maxX, maxY] = p.bbox;
-  const roiArea = Math.max(p.roiArea ?? (maxX - minX) * (maxY - minY), 1e-12);
+  const [minX, minY, maxX, maxY] = win.domain.bbox;
+  const roiArea = Math.max(win.measuredArea, 1e-12);
   const B = p.nBins;
   if (B > 256) throw new Error(`crossPCFEnvelope: nBins=${B} exceeds the 256 a byte bin index holds`);
   const dr = p.rMax / B;
   const denom = nA * (nB / roiArea);
   const rnd = mulberry32(p.seed ?? 0x5eed);
   const alpha = p.alpha ?? 0.05;
-  const s = p.simulations ?? 199;
+  if (p.shifts && nullModel === "label") throw new Error("crossPCFEnvelope: `shifts` apply to the shift null only");
+  // Explicit shifts are checked and copied up front, so a bad vector fails before any curve is
+  // committed and the caller's array can change afterwards without effect.
+  const explicit = p.shifts?.map(([vx, vy]) => [vx, vy] as const);
+  if (explicit && win.edge.edge === "erode") {
+    const R = win.edge.maxShift;
+    for (const [vx, vy] of explicit) {
+      if (vx * vx + vy * vy > R * R * (1 + 1e-9)) throw new Error(`crossPCFEnvelope: shift (${vx}, ${vy}) is longer than maxShift=${R}`);
+    }
+  }
+  const s = explicit ? explicit.length : (p.simulations ?? 199);
+  let shiftIndex = 0;
+  /** The next shift: the caller's, else a draw from `draw`. */
+  const nextShift = (draw: () => [number, number]): readonly [number, number] => (explicit ? explicit[shiftIndex++]! : draw());
 
   const r: number[] = [];
   for (let k = 0; k < B; k++) r.push((k + 0.5) * dr);
 
-  const prepared: Prepared = nullModel === "shift" ? prepareShift() : prepareLabel();
+  const prepared: Prepared =
+    nullModel === "label" ? prepareLabel() : win.edge.edge === "erode" ? prepareErode(win.edge.maxShift) : prepareShift();
   const simulated: Float64Array[] = [];
   let simulateMs = 0;
 
@@ -229,11 +428,12 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
     nullModel,
     total: s,
     pairs: prepared.pairs,
-    nA,
-    nB,
+    nA: prepared.nA,
+    nB: prepared.nB,
     get done() {
       return simulated.length;
     },
+    simulated,
     step(n: number): number {
       const t0 = performance.now();
       for (let i = 0; i < n && simulated.length < s; i++) {
@@ -251,8 +451,9 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
         envelope: globalRankEnvelope(prepared.observed, simulated, { alpha }),
         nullModel,
         pairs: prepared.pairs,
-        nA,
-        nB,
+        nA: prepared.nA,
+        nB: prepared.nB,
+        window: win.info,
         simulateMs,
       };
     },
@@ -263,7 +464,7 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
     const W = maxX - minX;
     const H = maxY - minY;
     if (!(W > 0 && H > 0)) throw new Error("crossPCFEnvelope: the shift null needs a bbox with positive extent");
-    const invA = anchorWeights(a.xs, a.ys, nA, p, minX, minY, maxX, maxY);
+    const invA = anchorWeights(a.xs, a.ys, nA, win.domain, p.rMax, B, win.edgeCorrected);
 
     // B in ROI-local coordinates, so wrapping is a modulo. Points outside the declared ROI are
     // folded in rather than dropped: the bbox is the torus, and a stray point would otherwise shift
@@ -341,7 +542,103 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
 
     const observed = new Float64Array(B);
     const pairs = pass(0, 0, observed);
-    return { observed, pairs, simulate: (out) => void pass(rnd() * W, rnd() * H, out) };
+    const wrap = (v: number, L: number) => ((v % L) + L) % L;
+    return {
+      observed,
+      pairs,
+      nA,
+      nB,
+      simulate: (out) => {
+        const [vx, vy] = nextShift(() => [rnd() * W, rnd() * H]);
+        pass(wrap(vx, W), wrap(vy, H), out);
+      },
+    };
+  }
+
+  // ---- eroded-window shift: B translated by at most R, no wrap, measured on W ⊖ R -----------------
+  function prepareErode(maxShift: number): Prepared {
+    const measured = win.measured;
+    // Indexed and scored from one snapshot, so the caller changing B between steps cannot make the
+    // grid and the positions disagree.
+    const b = { xs: Float64Array.from(b0In.xs), ys: Float64Array.from(b0In.ys) };
+    const area = Math.max(win.measuredArea, 1e-12);
+    // Anchors: A inside the eroded window. They never move, so their weights (clipped to the
+    // ERODED window, the one both curves are measured on) are computed once.
+    const ae = inside(a, measured);
+    const nAe = ae.xs.length;
+    if (nAe === 0) throw new Error(`crossPCFEnvelope: no A cells lie at least maxShift=${maxShift} inside the domain`);
+    const invA = anchorWeights(ae.xs, ae.ys, nAe, measured, p.rMax, B, win.edgeCorrected);
+
+    // B is indexed where it actually is, over the full window; a shift by v is a query at a − v.
+    const cell = Math.max(p.rMax, 1e-9);
+    const cols = Math.max(1, Math.ceil((maxX - minX) / cell) + 1);
+    const rows = Math.max(1, Math.ceil((maxY - minY) / cell) + 1);
+    const grid = new BucketGrid(cols, rows, nB);
+    const colOf = (x: number) => Math.floor((x - minX) / cell);
+    const rowOf = (y: number) => Math.floor((y - minY) / cell);
+    grid.build((j) => Math.min(rows - 1, Math.max(0, rowOf(b.ys[j]!))) * cols + Math.min(cols - 1, Math.max(0, colOf(b.xs[j]!))), nB);
+    const inMeasured = new Uint8Array(nB);
+    const rMax2 = p.rMax * p.rMax;
+    let lastLanded = 0;
+
+    /** One curve for B shifted by (vx, vy); returns the pairs found. */
+    const pass = (vx: number, vy: number, out: Float64Array): number => {
+      out.fill(0);
+      // ρ_B of THIS pattern: the shifted cells that land in the measured window, over its area —
+      // the same estimator the observed curve uses on its own cells.
+      let landed = 0;
+      for (let j = 0; j < nB; j++) {
+        const hit = domainContains(measured, b.xs[j]! + vx, b.ys[j]! + vy);
+        inMeasured[j] = hit ? 1 : 0;
+        if (hit) landed++;
+      }
+      let found = 0;
+      for (let i = 0; i < nAe; i++) {
+        const ax = ae.xs[i]!;
+        const ay = ae.ys[i]!;
+        const c0 = colOf(ax - vx);
+        const r0 = rowOf(ay - vy);
+        const base = i * B;
+        for (let rr = r0 - 1; rr <= r0 + 1; rr++) {
+          if (rr < 0 || rr >= rows) continue;
+          for (let cc = c0 - 1; cc <= c0 + 1; cc++) {
+            if (cc < 0 || cc >= cols) continue;
+            const idx = rr * cols + cc;
+            const end = grid.start[idx + 1]!;
+            for (let e = grid.start[idx]!; e < end; e++) {
+              const j = grid.items[e]!;
+              if (!inMeasured[j]) continue;
+              const ddx = b.xs[j]! + vx - ax;
+              const ddy = b.ys[j]! + vy - ay;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 >= rMax2) continue;
+              const k = Math.min(B - 1, (Math.sqrt(d2) / dr) | 0);
+              out[k] = out[k]! + invA[base + k]!;
+              found++;
+            }
+          }
+        }
+      }
+      const den = nAe * (landed / area);
+      for (let k = 0; k < B; k++) out[k] = den > 0 ? out[k]! / den : 0;
+      lastLanded = landed;
+      return found;
+    };
+
+    const observed = new Float64Array(B);
+    const pairs = pass(0, 0, observed);
+    const nBe = lastLanded;
+    if (nBe === 0) throw new Error(`crossPCFEnvelope: no B cells lie at least maxShift=${maxShift} inside the domain`);
+    return {
+      observed,
+      pairs,
+      nA: nAe,
+      nB: nBe,
+      simulate: (out) => {
+        const [vx, vy] = nextShift(() => discShift(maxShift, rnd));
+        pass(vx, vy, out);
+      },
+    };
   }
 
   // ---- label null: positions fixed, A/B shuffled within the union --------------------------------
@@ -358,7 +655,7 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
       ys[nA + j] = b.ys[j]!;
     }
     // Any union point can become the anchor under a relabelling, so weights cover the union.
-    const invU = anchorWeights(xs, ys, m, p, minX, minY, maxX, maxY);
+    const invU = anchorWeights(xs, ys, m, win.domain, p.rMax, B, win.edgeCorrected);
 
     let gMinX = Infinity;
     let gMinY = Infinity;
@@ -454,6 +751,8 @@ export function crossPCFEnvelopeRunner(a: CellCloud, b: CellCloud, p: PcfEnvelop
     return {
       observed,
       pairs: nPairs,
+      nA,
+      nB,
       simulate: (out) => {
         perm.set(observedLabel);
         for (let i = m - 1; i > 0; i--) {

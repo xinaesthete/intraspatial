@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
+import { polygonDomain, rectDomain } from "./domain";
 import { mulberry32 } from "./kernelAnalysis";
 import { crossPCF } from "./pcf";
-import { crossPCFEnvelope } from "./pcfEnvelope";
+import { crossPCFEnvelope, crossPCFEnvelopeRunner } from "./pcfEnvelope";
 
 // Four things have to be true for the envelope to mean anything.
 //
@@ -250,5 +251,124 @@ describe("crossPCFEnvelope — guards", () => {
     // Under a uniform null every simulated curve should sit near 1, not near 0.
     expect(env.envelope.lo[0]!).toBeGreaterThan(0.5);
     expect(env.envelope.hi[0]!).toBeLessThan(1.8);
+  });
+});
+
+// ---- the eroded-window shift: non-rectangular windows ----------------------------------------------
+//
+// An L of 800 with 300-wide arms: concave enough that a torus shift clipped to it would be a
+// patchwork, which is the case this construction exists for. rMax 30, maxShift 60 = 2·rMax, so the
+// eroded arms are 180 wide.
+
+const L_RING: [number, number][] = [
+  [0, 0],
+  [800, 0],
+  [800, 300],
+  [300, 300],
+  [300, 800],
+  [0, 800],
+];
+const L = polygonDomain(L_RING);
+const ERODE = { edge: "erode", maxShift: 60, pixel: 2 } as const;
+const LP = { domain: L, rMax: 30, nBins: 6, shift: ERODE } as const;
+
+/** Clustered children around n parents spread over the L's bounding box. */
+function lClusters(nParents: number, rnd: () => number, shared?: { xs: number[]; ys: number[] }) {
+  const ps = shared ?? { xs: [] as number[], ys: [] as number[] };
+  if (!shared) {
+    for (let i = 0; i < nParents; i++) {
+      ps.xs.push(rnd() * 800);
+      ps.ys.push(rnd() * 800);
+    }
+  }
+  return { parents: ps, cells: around(ps, 10, 8, rnd) };
+}
+
+describe("crossPCFEnvelope — eroded-window shift", () => {
+  it("measures the observed curve as crossPCF does on the eroded window", () => {
+    const rnd = mulberry32(31);
+    const a = lClusters(150, rnd).cells;
+    const b = lClusters(150, rnd).cells;
+    const env = crossPCFEnvelope(a, b, { ...LP, simulations: 19, seed: 1 });
+    expect(env.window.edge).toBe("erode");
+    const direct = crossPCF(a, b, { domain: env.window.window, rMax: 30, nBins: 6, edgeCorrected: true });
+    for (let k = 0; k < 6; k++) expect(env.observed[k]!).toBeCloseTo(direct.g[k]!, 9);
+    expect(env.nA).toBeLessThan(a.xs.length); // the edge band really was dropped
+  });
+
+  it("states the compromise on the result", () => {
+    const rnd = mulberry32(32);
+    const env = crossPCFEnvelope(lClusters(100, rnd).cells, lClusters(100, rnd).cells, { ...LP, simulations: 19 });
+    expect(env.window.area).toBeLessThan(env.window.domainArea);
+    expect(env.window.caveat).toMatch(/at least 60 from its edge/);
+  });
+
+  it("refuses the torus on a non-rectangular window rather than clipping it", () => {
+    const rnd = mulberry32(33);
+    const c = lClusters(50, rnd).cells;
+    expect(() => crossPCFEnvelope(c, lClusters(50, rnd).cells, { domain: L, rMax: 30, nBins: 6, simulations: 19 })).toThrow(/rectangular/);
+  });
+
+  it("does not reject independent self-clustered patterns more than α", () => {
+    let rejects = 0;
+    const trials = 20;
+    for (let t = 0; t < trials; t++) {
+      const rnd = mulberry32(500 + t);
+      const env = crossPCFEnvelope(lClusters(150, rnd).cells, lClusters(150, rnd).cells, {
+        ...LP,
+        simulations: 39,
+        alpha: 0.2,
+        seed: 900 + t,
+      });
+      if (env.envelope.exits) rejects++;
+    }
+    // Binomial(20, 0.2): mean 4, sd ≈ 1.8.
+    expect(rejects).toBeLessThanOrEqual(9);
+  });
+
+  it("catches genuine association inside a concave window", () => {
+    const rnd = mulberry32(77);
+    const { parents, cells: a } = lClusters(150, rnd);
+    const b = lClusters(150, rnd, parents).cells;
+    const env = crossPCFEnvelope(a, b, { ...LP, simulations: 99, seed: 3 });
+    expect(env.envelope.exits).toBe(true);
+    expect(env.observed[0]!).toBeGreaterThan(env.envelope.hi[0]!);
+  });
+
+  it("works on a rect domain too, and explicit shifts reproduce a run", () => {
+    const { a, b } = independent(300, 300, 41);
+    const p = { domain: rectDomain([0, 0, 400, 400]), rMax: 30, nBins: 4, shift: { edge: "erode", maxShift: 60 } } as const;
+    const random = crossPCFEnvelopeRunner(a, b, { ...p, simulations: 19, seed: 8 });
+    random.step(19);
+    // Recover the draws by replaying the generator the runner uses.
+    const rnd = mulberry32(8);
+    const shifts: [number, number][] = [];
+    for (let s = 0; s < 19; s++) {
+      const rho = 60 * Math.sqrt(rnd());
+      const th = 2 * Math.PI * rnd();
+      shifts.push([rho * Math.cos(th), rho * Math.sin(th)]);
+    }
+    const replay = crossPCFEnvelopeRunner(a, b, { ...p, shifts });
+    replay.step(19);
+    expect(replay.simulated.map((c) => [...c])).toEqual(random.simulated.map((c) => [...c]));
+    expect(() =>
+      crossPCFEnvelopeRunner(a, b, {
+        ...p,
+        shifts: [
+          [0, 0],
+          [100, 0],
+        ],
+      }),
+    ).toThrow(/longer than maxShift/); // before any curve
+    expect(() => crossPCFEnvelope(a, b, { bbox: BBOX, rMax: 30, nBins: 4, nullModel: "label", shifts: [[0, 0]] })).toThrow(
+      /shift null only/,
+    );
+  });
+
+  it("reports the window's geometric area whatever roiArea says", () => {
+    const { a, b } = independent(200, 200, 42);
+    const env = crossPCFEnvelope(a, b, { bbox: BBOX, roiArea: 2 * 400 * 400, rMax: 30, nBins: 4, simulations: 19 });
+    expect(env.window.area).toBe(400 * 400);
+    expect(env.window.domainArea).toBe(400 * 400);
   });
 });

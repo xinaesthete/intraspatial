@@ -5,6 +5,7 @@ export * from "./anni";
 export * from "./cknn";
 export * from "./convolveSeparable";
 export * from "./crossPcf";
+export * from "./crossPcfEnvelope";
 export * from "./emptySpace";
 export * from "./feistelWgsl";
 // Both fuzzy-adjacency modules declare a `FuzzyAdjacency` result interface; the fixed-kernel

@@ -6,6 +6,7 @@ export * from "./channelBins";
 export * from "./cellCsv";
 export * from "./contactNetwork";
 export * from "./domain";
+export * from "./domainMorphology";
 export * from "./edgeCorrection";
 export * from "./emeans";
 export * from "./eigenSym";
