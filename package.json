@@ -55,7 +55,8 @@
     "bench:domain-selection": "tsx scripts/bench-domain-selection.ts",
     "bench:scan": "tsx scripts/bench-scan.ts",
     "bench:grid-index": "tsx scripts/bench-grid-index.ts",
-    "bench:assembly": "tsx scripts/bench-tile-assembly.ts"
+    "bench:assembly": "tsx scripts/bench-tile-assembly.ts",
+    "bench:pcf-envelope": "tsx scripts/bench-pcf-envelope.ts"
   },
   "dependencies": {
     "@zarrita/storage": "^0.2.0",

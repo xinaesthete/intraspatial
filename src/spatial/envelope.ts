@@ -48,16 +48,20 @@
 /** Ties get the same, most favourable rank on both sides. This is the liberal convention: with
  *  heavy ties (a discrete statistic, say) it makes curves look *less* extreme than a midrank would,
  *  so the test errs toward not rejecting. Stated because the alternative conventions differ. */
-function pointwiseRanks(values: Float64Array, out: Int32Array): void {
+function pointwiseRanks(values: Float64Array, out: Int32Array, order: Int32Array): void {
+  // Sorted once, so O(n log n) rather than the all-pairs O(n²): with hundreds of simulations and a
+  // curve per type pair, the quadratic form was the cost of the whole envelope. `below` is the
+  // number strictly less (the start of a run of equal values), `above` the number strictly greater.
   const n = values.length;
-  for (let i = 0; i < n; i++) {
-    let below = 0;
-    let above = 0;
-    for (let j = 0; j < n; j++) {
-      if (values[j]! < values[i]!) below++;
-      else if (values[j]! > values[i]!) above++;
-    }
-    out[i] = Math.min(below, above) + 1;
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((x, y) => values[x]! - values[y]!);
+  let start = 0;
+  while (start < n) {
+    let end = start + 1;
+    while (end < n && values[order[end]!] === values[order[start]!]) end++;
+    const rank = Math.min(start, n - end) + 1;
+    for (let t = start; t < end; t++) out[order[t]!] = rank;
+    start = end;
   }
 }
 
@@ -119,10 +123,11 @@ export function globalRankEnvelope(
   const rankOf = Array.from({ length: total }, () => new Int32Array(d));
   const column = new Float64Array(total);
   const ranks = new Int32Array(total);
+  const rankOrder = new Int32Array(total);
   for (let r = 0; r < d; r++) {
     column[0] = observed[r] ?? 0;
     for (let i = 0; i < s; i++) column[i + 1] = simulated[i]![r] ?? 0;
-    pointwiseRanks(column, ranks);
+    pointwiseRanks(column, ranks, rankOrder);
     for (let i = 0; i < total; i++) rankOf[i]![r] = ranks[i]!;
   }
 
