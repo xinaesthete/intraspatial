@@ -29,7 +29,8 @@
 //
 // Edge-corrected weights `1/A_k(x_a)` are per anchor and per bin, and core WGSL has no float
 // atomics. Each weight is stored as the RATIO to the full annulus, `A_full / A_k(x_a) ≥ 1`, in
-// 16.16 fixed point, and accumulated into a 64-bit integer (two u32 words, carry propagated from
+// fixed point — 16 fractional bits, fewer only when some ratio would not fit a u32 (an annulus
+// clipped to a sliver), never saturated — and accumulated into a 64-bit integer (two u32 words, carry propagated from
 // the returned old value). Integer addition is associative, so the total does not depend on thread
 // order: two runs give identical curves, which float atomics would not. The quantisation is at most
 // 2^-17 relative per weight — four orders below the f32 bin-classification tolerance the parity
@@ -63,7 +64,6 @@ import { checkBindingSize, compileShader, deviceScoped, getDevice, MAX_WORKGROUP
 const WG = 64;
 /** Bins a thread can histogram in registers. */
 export const MAX_ENVELOPE_BINS = 64;
-const FIXED_ONE = 65536;
 const UNI_WORDS = 32;
 
 const SHADER = /* wgsl */ `
@@ -72,7 +72,7 @@ struct Uni {
   batch: u32, cols: u32, rows: u32, torus: u32,
   maskW: u32, maskH: u32, nPts: u32, M: u32,
   oType: u32, oAnch: u32, oW: u32, oStart: u32,
-  oItems: u32, oMask: u32, pad0: u32, pad1: u32,
+  oItems: u32, oMask: u32, oObs: u32, pad1: u32,
   cellW: f32, cellH: f32, rMax2: f32, invDr: f32,
   W: f32, H: f32, mMinX: f32, mMaxY: f32,
   mPw: f32, mPh: f32, mMaxX: f32, mMinY: f32,
@@ -86,6 +86,9 @@ struct Uni {
 @group(0) @binding(3) var<storage, read> shifts: array<f32>;       // [(s * N + b) * 2]
 @group(0) @binding(4) var<storage, read_write> acc: array<atomic<u32>>;    // 64-bit sums, lo/hi
 @group(0) @binding(5) var<storage, read_write> landed: array<atomic<u32>>; // [sLocal * N + b]
+// Anchors' own positions. Under the torus they are NOT folded (a cell on the closed max edge stays
+// there), matching the CPU runner, which folds only the moving pattern.
+@group(0) @binding(6) var<storage, read> anchorPts: array<f32>;
 
 const MAXB = ${MAX_ENVELOPE_BINS}u;
 
@@ -99,10 +102,18 @@ fn inMeasured(x: f32, y: f32) -> bool {
 }
 
 fn wrapf(v: f32, L: f32) -> f32 {
-  var w = v;
-  if (w < 0.0) { w = w + L; }
+  var w = v - L * floor(v / L);
   if (w >= L) { w = w - L; }
   return w;
+}
+
+// Whether partner j, at (x, y) after shift s, is scored. The observed row uses the host's f64
+// membership test, so the observed curve and its counts agree with the returned window exactly;
+// the null rows test the shifted position here, in f32.
+fn partnerIn(j: u32, x: f32, y: f32, s: u32) -> bool {
+  if (U.torus == 1u) { return true; }
+  if (s == 0u) { return ints[U.oObs + j] != 0u; }
+  return inMeasured(x, y);
 }
 
 // a * b as a 64-bit (lo, hi) pair, from 16-bit halves so no partial product overflows.
@@ -129,8 +140,8 @@ fn pairs(@builtin(global_invocation_id) gid: vec3u) {
   if (t >= U.nAnch || sl >= U.batch) { return; }
   let i = ints[U.oAnch + t];
   let a = ints[U.oType + i];
-  let ax = pts[2u * i];
-  let ay = pts[2u * i + 1u];
+  let ax = anchorPts[2u * t];
+  let ay = anchorPts[2u * t + 1u];
   let s = U.simFirst + sl;
   let N = U.nTypes;
   let cols = i32(U.cols);
@@ -165,7 +176,7 @@ fn pairs(@builtin(global_invocation_id) gid: vec3u) {
           if (U.torus == 1u) {
             if (px >= U.W) { px = px - U.W; }
             if (py >= U.H) { py = py - U.H; }
-          } else if (!inMeasured(px, py)) {
+          } else if (!partnerIn(j, px, py, s)) {
             continue;
           }
           let dx = px - ax;
@@ -194,7 +205,7 @@ fn land(@builtin(global_invocation_id) gid: vec3u) {
   let s = U.simFirst + sl;
   let vx = shifts[2u * (s * U.nTypes + b)];
   let vy = shifts[2u * (s * U.nTypes + b) + 1u];
-  if (inMeasured(pts[2u * j] + vx, pts[2u * j + 1u] + vy)) { atomicAdd(&landed[sl * U.nTypes + b], 1u); }
+  if (partnerIn(j, pts[2u * j] + vx, pts[2u * j + 1u] + vy, s)) { atomicAdd(&landed[sl * U.nTypes + b], 1u); }
 }
 `;
 
@@ -220,6 +231,8 @@ export interface PcfMatrixEnvelopeParams {
   readonly nBins: number;
   /** Default: on with a `domain`, off for a bare `bbox` (as in `pcf.ts`). */
   readonly edgeCorrected?: boolean;
+  /** Area for ρ_B. Defaults to the window's area; ignored by the eroded-window shift. */
+  readonly roiArea?: number;
   /** Default `{ edge: "torus" }` (rect windows only). See `pcfEnvelope.ts` for what `"erode"` gives up. */
   readonly shift?: PcfShiftEdge;
   /** Default 199. */
@@ -310,8 +323,14 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   const sims = p.shifts ? p.shifts.length / (2 * N) : (p.simulations ?? 199);
   if (!Number.isInteger(sims) || sims < 1) throw new Error("crossPCFMatrixEnvelopeGpu: `shifts` must be simulations × nTypes × 2");
 
+  if (p.simsPerBatch !== undefined && !(Number.isInteger(p.simsPerBatch) && p.simsPerBatch >= 1)) {
+    throw new Error(`crossPCFMatrixEnvelopeGpu: simsPerBatch=${p.simsPerBatch} must be a positive integer`);
+  }
+  // keepX/Y: partner positions (folded onto the torus); rawX/Y: where the cell is, in the local frame.
   const keepX: number[] = [];
   const keepY: number[] = [];
+  const rawX: number[] = [];
+  const rawY: number[] = [];
   const keepT: number[] = [];
   const wrap = (v: number, L: number) => ((v % L) + L) % L;
   for (let i = 0; i < cells.xs.length; i++) {
@@ -321,22 +340,29 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     // The torus folds strays in (as the CPU runner folds B); the eroded window keeps world offsets.
     keepX.push(torus ? wrap(x - minX, W) : x - minX);
     keepY.push(torus ? wrap(y - minY, H) : y - minY);
+    rawX.push(x - minX);
+    rawY.push(y - minY);
     keepT.push(tIdx.get(cells.typeId[i]!)!);
   }
   const n = keepX.length;
   const pts = new Float32Array(2 * Math.max(n, 1));
   const ptType = new Uint32Array(Math.max(n, 1));
+  const typeCounts = new Array<number>(N).fill(0);
+  // Observed membership of the measured window, decided once in f64 (see `partnerIn`).
+  const obsIn = new Uint32Array(Math.max(n, 1));
   for (let i = 0; i < n; i++) {
     pts[2 * i] = keepX[i]!;
     pts[2 * i + 1] = keepY[i]!;
     ptType[i] = keepT[i]!;
+    typeCounts[keepT[i]!]!++;
+    obsIn[i] = torus || domainContains(win.measured, rawX[i]! + minX, rawY[i]! + minY) ? 1 : 0;
   }
 
   // ---- anchors and their weights, against the measured window ---------------------------------
   const anchorIdx: number[] = [];
   const anchorsPer = new Array<number>(N).fill(0);
   for (let i = 0; i < n; i++) {
-    if (torus || domainContains(win.measured, keepX[i]! + minX, keepY[i]! + minY)) {
+    if (obsIn[i] === 1) {
       anchorIdx.push(i);
       anchorsPer[keepT[i]!]!++;
     }
@@ -345,18 +371,26 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   if (nAnch === 0) throw new Error("crossPCFMatrixEnvelopeGpu: no cells inside the measured window");
   const ax = new Float64Array(nAnch);
   const ay = new Float64Array(nAnch);
+  const anchorPts = new Float32Array(2 * nAnch);
   for (let t = 0; t < nAnch; t++) {
-    ax[t] = keepX[anchorIdx[t]!]! + minX;
-    ay[t] = keepY[anchorIdx[t]!]! + minY;
+    ax[t] = rawX[anchorIdx[t]!]! + minX;
+    ay[t] = rawY[anchorIdx[t]!]! + minY;
+    anchorPts[2 * t] = rawX[anchorIdx[t]!]!;
+    anchorPts[2 * t + 1] = rawY[anchorIdx[t]!]!;
   }
   const inv = anchorWeights(ax, ay, nAnch, win.measured, p.rMax, nBins, win.edgeCorrected);
   const dr = p.rMax / nBins;
   const invFull = new Float64Array(nBins);
   for (let k = 0; k < nBins; k++) invFull[k] = 1 / (Math.PI * ((k + 1) * (k + 1) - k * k) * dr * dr);
+  // Fixed point with as many fractional bits (up to 16) as the largest ratio leaves room for: a
+  // sliver of an annulus can have a ratio in the tens of thousands, and saturating it would bias g.
+  let maxRatio = 1;
+  for (let i = 0; i < inv.length; i++) maxRatio = Math.max(maxRatio, inv[i]! / invFull[i % nBins]!);
+  const fracBits = Math.min(16, Math.floor(Math.log2(0xffffffff / maxRatio)));
+  if (fracBits < 0) throw new Error(`crossPCFMatrixEnvelopeGpu: an edge-correction weight ratio of ${maxRatio} does not fit; lower rMax`);
+  const FIXED_ONE = 2 ** fracBits;
   const weights = new Uint32Array(nAnch * nBins);
-  for (let i = 0; i < weights.length; i++) {
-    weights[i] = Math.min(0xffffffff, Math.round((inv[i]! / invFull[i % nBins]!) * FIXED_ONE));
-  }
+  for (let i = 0; i < weights.length; i++) weights[i] = Math.round((inv[i]! / invFull[i % nBins]!) * FIXED_ONE);
 
   // ---- (type, cell) grid over the unshifted cells ---------------------------------------------
   let cols: number;
@@ -440,7 +474,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   };
   try {
     const uni = buffer("uni", UNI_WORDS * 4, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-    const sections = [ptType.subarray(0, Math.max(n, 1)), Uint32Array.from(anchorIdx), weights, grid.start, grid.items, mask];
+    const sections = [ptType, Uint32Array.from(anchorIdx), weights, grid.start, grid.items, mask, obsIn];
     const offsets: number[] = [];
     let intWords = 0;
     for (const sec of sections) {
@@ -451,11 +485,12 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     sections.forEach((sec, i) => ints.set(sec, offsets[i]!));
     checkBindingSize(device, `crossPCFMatrixEnvelopeGpu: ${intWords} index words`, ints.byteLength);
     const bound: [GPUBuffer, number][] = [[uni, UNI_WORDS * 4], upload("pts", pts), upload("ints", ints), upload("shifts", shifts)];
+    const anchorBound = upload("anchorPts", anchorPts);
     const accBuf = buffer("acc", accWords * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
     const landBuf = buffer("landed", batchCap * N * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
     const rbAcc = buffer("acc:read", accWords * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
     const rbLand = buffer("landed:read", batchCap * N * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    bound.push([accBuf, accWords * 4], [landBuf, batchCap * N * 4]);
+    bound.push([accBuf, accWords * 4], [landBuf, batchCap * N * 4], anchorBound);
     const bindFor = (pipeline: GPUComputePipeline, used: number[]) =>
       device.createBindGroup({
         label: "crossPcfEnvelope",
@@ -463,7 +498,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
         entries: used.map((binding) => ({ binding, resource: { buffer: bound[binding]![0], size: bound[binding]![1] } })),
       });
     // `layout: "auto"` keeps only the bindings an entry point uses.
-    const pairsBind = bindFor(ctx.pairs, [0, 1, 2, 3, 4]);
+    const pairsBind = bindFor(ctx.pairs, [0, 1, 2, 3, 4, 6]);
     const landBind = torus ? undefined : bindFor(ctx.land, [0, 1, 2, 3, 5]);
 
     const uniData = new ArrayBuffer(UNI_WORDS * 4);
@@ -471,7 +506,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     const f32 = new Float32Array(uniData);
     for (let first = 0; first < total; first += batchCap) {
       const batch = Math.min(batchCap, total - first);
-      u32.set([nAnch, N, nBins, first, batch, cols, rows, torus ? 1 : 0, maskW, maskH, n, M, ...offsets, 0, 0]);
+      u32.set([nAnch, N, nBins, first, batch, cols, rows, torus ? 1 : 0, maskW, maskH, n, M, ...offsets, 0]);
       f32.set(
         [
           cellW,
@@ -516,7 +551,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
         const s = first + sl;
         for (let b = 0; b < N; b++) {
           // Under the torus every cell is in the window whatever the shift.
-          landedAll[s * N + b] = torus ? countType(b) : land[sl * N + b]!;
+          landedAll[s * N + b] = torus ? typeCounts[b]! : land[sl * N + b]!;
         }
         for (let a = 0; a < N; a++) {
           for (let b = 0; b < N; b++) {
@@ -581,12 +616,6 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     gpuMs,
     ...(p.keepCurves ? { curves, landed: landedAll } : {}),
   };
-
-  function countType(b: number): number {
-    let c = 0;
-    for (let i = 0; i < n; i++) if (keepT[i] === b) c++;
-    return c;
-  }
 }
 
 /**
@@ -605,6 +634,9 @@ export async function crossPCFEnvelopeGpu(
   const nA = a.xs.length;
   const nB = b.xs.length;
   if (nA === 0 || nB === 0) throw new Error("crossPCFEnvelopeGpu: both populations must be non-empty");
+  if (a.xs === b.xs && a.ys === b.ys) {
+    throw new Error("crossPCFEnvelopeGpu: A and B are the same population — neither null has content for a self-pair");
+  }
   const xs = new Float64Array(nA + nB);
   const ys = new Float64Array(nA + nB);
   const typeId = new Int32Array(nA + nB);
@@ -633,6 +665,7 @@ export async function crossPCFEnvelopeGpu(
       rMax: p.rMax,
       nBins: p.nBins,
       edgeCorrected: p.edgeCorrected,
+      roiArea: p.roiArea,
       shift: p.shift,
       simulations: p.simulations,
       alpha: p.alpha,
@@ -642,6 +675,8 @@ export async function crossPCFEnvelopeGpu(
       keepCurves: true,
     },
   );
+  // As the CPU runner: no anchors in the measured window is an error, not a p of 1.
+  if (res.anchors[0] === 0) throw new Error("crossPCFEnvelopeGpu: no A cells inside the measured window");
   const B = res.nBins;
   const total = res.simulations + 1;
   const curves = res.curves!;

@@ -351,6 +351,24 @@ describe("crossPCFEnvelope — eroded-window shift", () => {
     const replay = crossPCFEnvelopeRunner(a, b, { ...p, shifts });
     replay.step(19);
     expect(replay.simulated.map((c) => [...c])).toEqual(random.simulated.map((c) => [...c]));
-    expect(() => crossPCFEnvelope(a, b, { ...p, shifts: [[100, 0]] })).toThrow(/longer than maxShift/);
+    expect(() =>
+      crossPCFEnvelopeRunner(a, b, {
+        ...p,
+        shifts: [
+          [0, 0],
+          [100, 0],
+        ],
+      }),
+    ).toThrow(/longer than maxShift/); // before any curve
+    expect(() => crossPCFEnvelope(a, b, { bbox: BBOX, rMax: 30, nBins: 4, nullModel: "label", shifts: [[0, 0]] })).toThrow(
+      /shift null only/,
+    );
+  });
+
+  it("reports the window's geometric area whatever roiArea says", () => {
+    const { a, b } = independent(200, 200, 42);
+    const env = crossPCFEnvelope(a, b, { bbox: BBOX, roiArea: 2 * 400 * 400, rMax: 30, nBins: 4, simulations: 19 });
+    expect(env.window.area).toBe(400 * 400);
+    expect(env.window.domainArea).toBe(400 * 400);
   });
 });

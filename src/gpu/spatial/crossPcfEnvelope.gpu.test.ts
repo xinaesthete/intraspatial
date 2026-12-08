@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { polygonDomain } from "#src/spatial/domain";
+import { polygonDomain, rectDomain as rectDomainOf } from "#src/spatial/domain";
 import { mulberry32 } from "#src/spatial/kernelAnalysis";
 import { crossPCFEnvelopeRunner, type PcfEnvelopeParams } from "#src/spatial/pcfEnvelope";
 import type { CellCloud } from "#src/spatial/tcm";
@@ -99,6 +99,70 @@ describe("crossPCFEnvelopeGpu — parity with the CPU runner", () => {
     expect(relDiff([cpu.observed], [gpu.observed])).toBeLessThan(1e-3);
     expect(relDiff([cpu.result.envelope.lo, cpu.result.envelope.hi], [gpu.envelope.lo, gpu.envelope.hi])).toBeLessThan(1e-3);
     expect(gpu.window.caveat).toMatch(/Eroded-window/);
+  });
+});
+
+describe("crossPCFEnvelopeGpu — edge cases the CPU runner defines", () => {
+  it("keeps an anchor on the closed max edge where it is under the torus", async () => {
+    const a: CellCloud = { xs: [100, 30], ys: [50, 30] };
+    const b: CellCloud = { xs: [99, 70], ys: [50, 70] };
+    const p: PcfEnvelopeParams = {
+      bbox: [0, 0, 100, 100],
+      rMax: 2,
+      nBins: 2,
+      shifts: Array.from({ length: 19 }, (_, s) => [s * 5 + 1, s * 3 + 2] as [number, number]),
+    };
+    const cpu = cpuCurves(a, b, p);
+    const gpu = await crossPCFEnvelopeGpu(a, b, p);
+    expect(cpu.observed[0]! + cpu.observed[1]!).toBeGreaterThan(0);
+    expect(relDiff([cpu.observed], [gpu.observed])).toBeLessThan(1e-6);
+  });
+
+  it("does not saturate a huge edge-correction weight", async () => {
+    // Eroded to a 1×1 square, one bin of radius 200: the clipped area is 1, a ratio of ~125,664.
+    const a: CellCloud = { xs: [1.2], ys: [1.5] };
+    const b: CellCloud = { xs: [1.8], ys: [1.5] };
+    const p: PcfEnvelopeParams = {
+      domain: rectDomainOf([0, 0, 3, 3]),
+      rMax: 200,
+      nBins: 1,
+      shift: { edge: "erode", maxShift: 1 },
+      shifts: Array.from({ length: 19 }, () => [0, 0] as [number, number]),
+    };
+    const cpu = cpuCurves(a, b, p);
+    const gpu = await crossPCFEnvelopeGpu(a, b, p);
+    expect(cpu.observed[0]!).toBeCloseTo(1, 6);
+    expect(gpu.observed[0]!).toBeCloseTo(1, 3);
+  });
+
+  it("forwards roiArea, refuses a self-pair, an empty eroded A and a fractional batch", async () => {
+    const rnd = mulberry32(21);
+    const a = clusters(10, 5, 5, 100, rnd).cloud;
+    const b = clusters(10, 5, 5, 100, rnd).cloud;
+    const p: PcfEnvelopeParams = {
+      bbox: [0, 0, 100, 100],
+      roiArea: 20000,
+      rMax: 10,
+      nBins: 2,
+      shifts: Array.from({ length: 19 }, () => [rnd() * 100, rnd() * 100] as [number, number]),
+    };
+    expect(relDiff([cpuCurves(a, b, p).observed], [(await crossPCFEnvelopeGpu(a, b, p)).observed])).toBeLessThan(1e-3);
+    await expect(crossPCFEnvelopeGpu(a, a, p)).rejects.toThrow(/same population/);
+    await expect(
+      crossPCFEnvelopeGpu({ xs: [1], ys: [50] }, b, {
+        bbox: [0, 0, 100, 100],
+        rMax: 10,
+        nBins: 2,
+        shift: { edge: "erode", maxShift: 20 },
+        simulations: 19,
+      }),
+    ).rejects.toThrow(/no A cells/);
+    await expect(
+      crossPCFMatrixEnvelopeGpu(
+        { xs: [1, 2], ys: [1, 2], typeId: [0, 1] },
+        { bbox: [0, 0, 10, 10], rMax: 2, nBins: 2, simulations: 19, simsPerBatch: 1.5 },
+      ),
+    ).rejects.toThrow(/positive integer/);
   });
 });
 

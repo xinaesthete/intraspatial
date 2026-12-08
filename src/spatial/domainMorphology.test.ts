@@ -106,18 +106,43 @@ describe("erodeDomain", () => {
         if (e.data[j * e.width + i]) {
           // Every point of a kept pixel is at least R from the outside.
           if (depth - Math.hypot(pw, ph) / 2 < R - 1e-9) tooClose++;
-        } else if (depth >= R + 2 * Math.hypot(pw, ph)) {
+        } else if (depth >= R + 2 * Math.hypot(pw, ph) + pw) {
           missed++;
         }
       }
     }
     expect(tooClose).toBe(0);
     expect(missed).toBe(0);
-    // Inner L: two rects (400−2R)×(150−2R) and (150−2R)×(400−2R), overlapping in (150−2R)².
-    const exact = 2 * (400 - 2 * R) * (150 - 2 * R) - (150 - 2 * R) ** 2;
+    // Inner L: two rects (400−2R)×(150−2R) and (150−2R)×(400−2R), overlapping in (150−2R)², plus
+    // the R×R square at the re-entrant corner less the quarter disc round its vertex.
+    const exact = 2 * (400 - 2 * R) * (150 - 2 * R) - (150 - 2 * R) ** 2 + (1 - Math.PI / 4) * R * R;
     const area = domainArea(e);
     expect(area).toBeLessThanOrEqual(exact);
-    expect(area).toBeGreaterThan(exact * 0.93);
+    // Conservative by at most a pixel diagonal plus the boundary-pixel margin, all round the inner
+    // L's perimeter (2 × (320 + 320)).
+    const lost = 2 * (320 + 320) * (Math.hypot(pw, ph) + pw);
+    expect(area).toBeGreaterThan(exact - lost);
+  });
+
+  it("keeps away from a hole thinner than a pixel", () => {
+    // Every pixel centre misses the hole, so centre sampling alone would erode as if it were not there.
+    const shape: [number, number][][] = [
+      [
+        [0, 0],
+        [100, 0],
+        [100, 100],
+        [0, 100],
+      ],
+      [
+        [49.1, 20],
+        [49.2, 20],
+        [49.2, 80],
+        [49.1, 80],
+      ],
+    ];
+    const e = erodeDomain(polygonDomain(shape), 5, { pixel: 2 });
+    for (const x of [44.5, 49, 49.15, 51, 53.5]) expect(domainContains(e, x, 51)).toBe(false);
+    expect(domainContains(e, 30, 51)).toBe(true);
   });
 
   it("throws when nothing survives", () => {

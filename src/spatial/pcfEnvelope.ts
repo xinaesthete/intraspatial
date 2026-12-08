@@ -109,7 +109,8 @@ export interface PcfEnvelopeWindow {
   readonly maxShift?: number;
   /** The window the observed and null curves were both measured on: `W`, or `W ⊖ maxShift`. */
   readonly window: Domain;
-  /** Its area, the area of the full domain, and their ratio is how much of the tissue was tested. */
+  /** Its geometric area, the area of the full domain, and their ratio is how much of the tissue was
+   *  tested. (A `roiArea` override changes ρ_B only, not these.) */
   readonly area: number;
   readonly domainArea: number;
   /** Plain-language statement of the compromise, for display beside the band. Absent when there is
@@ -289,7 +290,7 @@ export function resolveEnvelopeWindow(
       measuredArea: area,
       domainArea: fullArea,
       edgeCorrected,
-      info: { edge: "none", window: domain, area, domainArea: fullArea },
+      info: { edge: "none", window: domain, area: fullArea, domainArea: fullArea },
     };
   }
   if (edge.edge === "torus") {
@@ -308,7 +309,7 @@ export function resolveEnvelopeWindow(
       measuredArea: area,
       domainArea: fullArea,
       edgeCorrected,
-      info: { edge: "torus", window: domain, area, domainArea: fullArea },
+      info: { edge: "torus", window: domain, area: fullArea, domainArea: fullArea },
     };
   }
   if (!(edge.maxShift > 0)) throw new Error(`${who}: maxShift must be positive`);
@@ -385,6 +386,7 @@ export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvel
   // As in `pcf.ts`: an explicit domain drops the cells outside it; a bare bbox drops nothing.
   const a = p.domain ? inside(a0, win.domain) : a0;
   const b = p.domain ? inside(b0, win.domain) : b0;
+  const b0In = b;
   const nA = a.xs.length;
   const nB = b.xs.length;
   if (nA === 0 || nB === 0) throw new Error("crossPCFEnvelope: no cells of A or B inside the domain");
@@ -397,10 +399,20 @@ export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvel
   const denom = nA * (nB / roiArea);
   const rnd = mulberry32(p.seed ?? 0x5eed);
   const alpha = p.alpha ?? 0.05;
-  const s = p.shifts ? p.shifts.length : (p.simulations ?? 199);
+  if (p.shifts && nullModel === "label") throw new Error("crossPCFEnvelope: `shifts` apply to the shift null only");
+  // Explicit shifts are checked and copied up front, so a bad vector fails before any curve is
+  // committed and the caller's array can change afterwards without effect.
+  const explicit = p.shifts?.map(([vx, vy]) => [vx, vy] as const);
+  if (explicit && win.edge.edge === "erode") {
+    const R = win.edge.maxShift;
+    for (const [vx, vy] of explicit) {
+      if (vx * vx + vy * vy > R * R * (1 + 1e-9)) throw new Error(`crossPCFEnvelope: shift (${vx}, ${vy}) is longer than maxShift=${R}`);
+    }
+  }
+  const s = explicit ? explicit.length : (p.simulations ?? 199);
   let shiftIndex = 0;
   /** The next shift: the caller's, else a draw from `draw`. */
-  const nextShift = (draw: () => [number, number]): readonly [number, number] => (p.shifts ? p.shifts[shiftIndex++]! : draw());
+  const nextShift = (draw: () => [number, number]): readonly [number, number] => (explicit ? explicit[shiftIndex++]! : draw());
 
   const r: number[] = [];
   for (let k = 0; k < B; k++) r.push((k + 0.5) * dr);
@@ -546,6 +558,9 @@ export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvel
   // ---- eroded-window shift: B translated by at most R, no wrap, measured on W ⊖ R -----------------
   function prepareErode(maxShift: number): Prepared {
     const measured = win.measured;
+    // Indexed and scored from one snapshot, so the caller changing B between steps cannot make the
+    // grid and the positions disagree.
+    const b = { xs: Float64Array.from(b0In.xs), ys: Float64Array.from(b0In.ys) };
     const area = Math.max(win.measuredArea, 1e-12);
     // Anchors: A inside the eroded window. They never move, so their weights (clipped to the
     // ERODED window, the one both curves are measured on) are computed once.
@@ -620,9 +635,6 @@ export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvel
       nB: nBe,
       simulate: (out) => {
         const [vx, vy] = nextShift(() => discShift(maxShift, rnd));
-        if (vx * vx + vy * vy > maxShift * maxShift * (1 + 1e-9)) {
-          throw new Error(`crossPCFEnvelope: shift (${vx}, ${vy}) is longer than maxShift=${maxShift}`);
-        }
         pass(vx, vy, out);
       },
     };
