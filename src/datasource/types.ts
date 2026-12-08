@@ -124,7 +124,8 @@ const chunkKeyOf = (id: ChunkId): string => `${id.level}:${id.x}:${id.y}:${id.z}
 /** The impure seam Resolve calls (deck.gl-`getTileData`-shaped). Generic over the payload so a
  *  points source (`PointsTile`) shares Select/Resolve/TileCache with the grid pyramids. */
 export interface Loader<T = Tile> {
-  getChunk(id: ChunkId): Promise<T>;
+  /** `signal` cancels the read; a loader may ignore it, so a caller still checks it after. */
+  getChunk(id: ChunkId, opts?: { readonly signal?: AbortSignal }): Promise<T>;
 }
 
 /** One entry of a Selection: which chunk, plus the geometry that justified it —

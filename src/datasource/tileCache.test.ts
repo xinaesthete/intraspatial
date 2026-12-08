@@ -48,6 +48,26 @@ describe("TileCache — LRU under a byte ceiling", () => {
     expect(c.has("B")).toBe(false);
   });
 
+  it("a pinned entry outlives the ceiling until its last unpin, which trims back", () => {
+    const evicted: string[] = [];
+    const c = new TileCache<string>({ maxBytes: 15, dispose: (v) => evicted.push(v) });
+    c.pin("A"); // before it is set
+    c.pin("A");
+    c.set("A", "a", 10);
+    c.set("B", "b", 10); // 20 > 15, A pinned, B newest: nothing goes
+    expect(evicted).toEqual([]);
+    c.set("C", "c", 10); // B is the oldest unpinned
+    expect(evicted).toEqual(["b"]);
+    expect(c.bytes).toBe(20);
+    c.unpin("A");
+    expect(c.has("A")).toBe(true); // one pin still holds
+    c.unpin("A");
+    expect(evicted).toEqual(["b", "a"]);
+    expect(c.bytes).toBe(10);
+    c.unpin("A"); // unbalanced: ignored
+    expect(c.has("C")).toBe(true);
+  });
+
   it("keep() drops everything not in the working set", () => {
     const c = new TileCache<string>({ maxBytes: 1000 });
     c.set("A", "a", 10);

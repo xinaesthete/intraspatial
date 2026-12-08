@@ -23,12 +23,18 @@ interface Entry<V> {
  * backing Map is the recency order; `get`/`set` move the entry to most-recent, and
  * `set` evicts the least-recent while over the ceiling. `dispose` frees an evicted
  * payload (e.g. a GPU texture). Deterministic — pure memoisation, no effect on values.
+ *
+ * A pinned key is never evicted by the ceiling (`keep` and `clear` still drop it): a reader
+ * pins the chunks it holds until it is done with them, so a later `set` cannot dispose a
+ * payload still in use. Pins count, and a key may be pinned before it is set. While pins hold
+ * it, the cache may stay over its ceiling; the last `unpin` trims it back.
  */
 export class TileCache<V> implements MemoryReporting {
   private map = new Map<string, Entry<V>>();
   private total = 0;
   private readonly maxBytes: number;
   private readonly onEvict?: (v: V) => void;
+  private readonly pins = new Map<string, number>();
 
   constructor(opts: { maxBytes: number; dispose?: (v: V) => void }) {
     this.maxBytes = opts.maxBytes;
@@ -68,15 +74,36 @@ export class TileCache<V> implements MemoryReporting {
     }
     this.map.set(key, { v, bytes });
     this.total += bytes;
-    while (this.total > this.maxBytes && this.map.size > 1) {
-      const oldest = this.map.keys().next().value;
-      if (oldest === undefined) break;
-      const e = this.map.get(oldest);
-      this.map.delete(oldest);
-      if (e) {
-        this.total -= e.bytes;
-        this.onEvict?.(e.v);
-      }
+    this.trim(key);
+  }
+
+  /** Protect `key` from eviction by the ceiling until a matching `unpin`. */
+  pin(key: string): void {
+    this.pins.set(key, (this.pins.get(key) ?? 0) + 1);
+  }
+
+  /** Release one `pin` of `key`; the last one lets the cache trim back to its ceiling. */
+  unpin(key: string): void {
+    const n = this.pins.get(key);
+    if (n === undefined) return;
+    if (n > 1) {
+      this.pins.set(key, n - 1);
+      return;
+    }
+    this.pins.delete(key);
+    this.trim();
+  }
+
+  /** Evict least-recent unpinned entries while over the ceiling, never `newest` (a lone
+   *  entry over the ceiling stays, as an entry bigger than the cache must still be served). */
+  private trim(newest?: string): void {
+    if (this.total <= this.maxBytes) return;
+    for (const [k, e] of this.map) {
+      if (this.total <= this.maxBytes) break;
+      if (k === newest || this.pins.has(k)) continue;
+      this.map.delete(k);
+      this.total -= e.bytes;
+      this.onEvict?.(e.v);
     }
   }
 

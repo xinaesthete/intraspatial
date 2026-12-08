@@ -492,4 +492,139 @@ describe("zonal GPU", () => {
       ),
     ).rejects.toThrow(/blockChunks 0/);
   });
+
+  it("tiled driver overlaps fetches: a block's rasters together, the next block ahead, the same table either way; a signal cancels", async () => {
+    const R = 5;
+    const { labels, a, b } = scene(13, R);
+    const ms = axisAlignedMultiscale({ voxelDims0: [W, H, 1], chunkShape: [16, 16, 1], levelCount: 1 });
+    let inFlight = 0;
+    let peak = 0;
+    // The label pre-scan runs first, on its own: peaks count from the passes' first channel fetch.
+    let passes = false;
+    const signals: (AbortSignal | undefined)[] = [];
+    // Each chunk resolves on a later macrotask, so requests made together are in flight together.
+    const slow = (img: ArrayLike<number>, isLabels = false) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId, o?: { signal?: AbortSignal }): Promise<Tile> {
+          signals.push(o?.signal);
+          passes ||= !isLabels;
+          inFlight++;
+          if (passes) peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 1));
+          inFlight--;
+          const [w, h] = chunkVoxelExtent(ms, id);
+          const data = new Float32Array(w * h);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = img[(id.y * 16 + y) * W + id.x * 16 + x]!;
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", data };
+        },
+      },
+    });
+    const run = async (prefetchBytes: number | undefined, extra: { signal?: AbortSignal; onTile?: () => void } = {}) => {
+      peak = 0;
+      passes = false;
+      signals.length = 0;
+      // Fresh sources (no caches), so every pass fetches.
+      return zonalStatsTiled(
+        {
+          level: 0,
+          regions: { kind: "labels", source: slow(labels, true), regions: R },
+          channels: [
+            { source: slow(a), name: "a" },
+            { source: slow(b), name: "b", range: [-5, 5] },
+          ],
+          bins: 64,
+          exact: true,
+          blockChunks: 2,
+          prefetchBytes,
+          ...extra,
+        },
+        device,
+      );
+    };
+    const serial = await run(0);
+    const serialPeak = peak;
+    const ahead = await run(undefined);
+    const aheadPeak = peak;
+    expect(diff(ahead.histogram, serial.histogram)).toBeUndefined();
+    expect(mismatch(ahead.exact!, serial.exact!)).toBeUndefined();
+    // A 2×2 block of 3 rasters is 12 chunks requested together; looking ahead adds the next block's.
+    expect(serialPeak).toBeGreaterThanOrEqual(12);
+    expect(aheadPeak).toBeGreaterThan(serialPeak);
+
+    // A cache that holds one chunk and destroys device tiles it evicts: the look-ahead's
+    // insertions must not evict a tile its block has yet to bind (blocks of 1 bind in place).
+    const dead = new Set<GPUBuffer>();
+    const evicting = (img: ArrayLike<number>) => {
+      const src = slow(img);
+      return {
+        ms,
+        cache: new TileCache<Tile>({
+          maxBytes: 16 * 16 * 4,
+          dispose: (t) => {
+            if (!t.buffer) return;
+            dead.add(t.buffer.buffer);
+            t.buffer.buffer.destroy();
+          },
+        }),
+        loader: {
+          async getChunk(id: ChunkId, o?: { signal?: AbortSignal }): Promise<Tile> {
+            const t = await src.loader.getChunk(id, o);
+            const buffer = upload(t.data!, "zonal-test:evictable-tile");
+            const lease = { id: 0, usage: buffer.usage, capacity: buffer.size };
+            return { ...t, data: undefined, buffer: { buffer, byteLength: t.data!.byteLength, lease } };
+          },
+        },
+      };
+    };
+    // Spies call through; each checks, at bind time, that no buffer it is handed was evicted.
+    let boundDead = 0;
+    const spies = (["rangeTile", "binTile", "collectTile"] as const).map((m) => {
+      const original: unknown = Reflect.get(ZonalAccumulator.prototype, m);
+      return vi.spyOn(ZonalAccumulator.prototype, m).mockImplementation(function (this: ZonalAccumulator, t: ZonalTile) {
+        if ([t.labels.buffer, ...t.channels.map((c) => c.plane.buffer)].some((x) => dead.has(x))) boundDead++;
+        Reflect.apply(original as (t: ZonalTile) => void, this, [t]);
+      });
+    });
+    try {
+      for (const blockChunks of [1, 2]) {
+        const res = await zonalStatsTiled(
+          {
+            level: 0,
+            regions: { kind: "labels", source: evicting(labels), regions: R },
+            channels: [
+              { source: evicting(a), name: "a" },
+              { source: evicting(b), name: "b", range: [-5, 5] },
+            ],
+            bins: 64,
+            exact: true,
+            blockChunks,
+          },
+          device,
+        );
+        expect(diff(res.histogram, serial.histogram), `blocks of ${blockChunks}`).toBeUndefined();
+        expect(mismatch(res.exact!, serial.exact!), `blocks of ${blockChunks}`).toBeUndefined();
+      }
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+    }
+    expect(dead.size).toBeGreaterThan(0);
+    expect(boundDead).toBe(0);
+
+    const ctl = new AbortController();
+    let blocks = 0;
+    await expect(
+      run(undefined, {
+        signal: ctl.signal,
+        onTile: () => {
+          if (++blocks === 2) ctl.abort(new Error("superseded"));
+        },
+      }),
+    ).rejects.toThrow("superseded");
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((s) => s === ctl.signal)).toBe(true);
+    await expect(run(undefined, { signal: AbortSignal.abort(new Error("gone")) })).rejects.toThrow("gone");
+    // Let the abandoned look-ahead settle before the next test shares the device.
+    await new Promise((r) => setTimeout(r, 20));
+  });
 });

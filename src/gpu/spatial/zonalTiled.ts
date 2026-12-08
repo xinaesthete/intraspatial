@@ -10,6 +10,10 @@
 // pass when exact quantiles are asked for. A tile is fetched once per pass, so give a `cache`
 // big enough for the level (or fixed ranges and no exact pass) to read the slide once.
 //
+// Fetching overlaps the rest: every raster's chunks of a block are requested together, and the
+// next block's are requested while the current one's arrive and are dispatched (`prefetchBytes`),
+// so a decode pool behind the loaders has a block's worth of work queued rather than one raster's.
+//
 // Every source must share the level's grid (voxel dims and chunk shape): registered rasters do.
 // Polygons are in level-0 ARRAY space (x = column, y = row; pixel (i, j) covers [i, i+1) × [j, j+1)),
 // and a level-L pixel is inside when its centre — mapped to level 0 the way `chunkArrayBox` maps
@@ -76,6 +80,14 @@ export interface ZonalTiledOptions {
   readonly blockChunks?: number;
   /** Called after each block of each pass, with the chunks done so far (of those that hold a region). */
   readonly onTile?: (pass: "range" | "bin" | "collect", done: number, total: number) => void;
+  /** Look one block ahead (request its chunks while the current block's are still arriving, and
+   *  hold them while it is assembled and dispatched) when one block's tiles, at f32 across every
+   *  raster read, take at most this many bytes. Default 256 MiB (`PREFETCH_BYTES`); 0 turns the
+   *  look-ahead off. */
+  readonly prefetchBytes?: number;
+  /** Cancels the run: passed to each loader, checked before every block, and the run rejects with
+   *  its reason. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ZonalTiledResult {
@@ -92,6 +104,12 @@ const scratchPool = perDevice((device) => new BufferPool(device));
 /** Default block side in pixels: 16 chunks of 256², 4 of 512². */
 const BLOCK_PX = 1024;
 
+/** Default `prefetchBytes`: one block of 42 rasters at 1024² f32 (168 MiB) still looks ahead. */
+const PREFETCH_BYTES = 2 ** 28;
+
+/** Label chunks the pre-scan requests at once. */
+const SCAN_CONCURRENCY = 16;
+
 /** A block of chunks in level pixels, with the member chunks that hold a region. */
 interface Block {
   readonly x0: number;
@@ -107,8 +125,25 @@ function sameGrid(a: Multiscale, b: Multiscale, level: number): boolean {
   return da[0] === db[0] && da[1] === db[1] && a.chunkShape[0] === b.chunkShape[0] && a.chunkShape[1] === b.chunkShape[1];
 }
 
-async function fetch(src: TiledRaster, id: ChunkId): Promise<Tile> {
+/** Cache pins a block holds, released once the block is visited (or abandoned). */
+type Pins = [TileCache<Tile>, string][];
+
+const unpinAll = (pins: Pins) => {
+  for (const [cache, key] of pins) cache.unpin(key);
+  pins.length = 0;
+};
+
+/**
+ * Load one chunk through the source's cache. The key is pinned (into `pins`) before the cache
+ * is touched, so that no other insertion evicts — and disposes — the tile while its block is
+ * pending: with a look-ahead, the next block's chunks arrive while this one's are still in use.
+ */
+async function fetch(src: TiledRaster, id: ChunkId, pins: Pins, signal?: AbortSignal): Promise<Tile> {
   const key = chunkKey(id);
+  if (src.cache) {
+    src.cache.pin(key);
+    pins.push([src.cache, key]);
+  }
   const check = (tile: Tile): Tile => {
     if (elementLanes(tile.element) !== 1 || tile.dims[2] !== 1) throw new Error(`zonal: tile ${key} must be a scalar plane`);
     return tile;
@@ -116,14 +151,17 @@ async function fetch(src: TiledRaster, id: ChunkId): Promise<Tile> {
   // A hit is checked too: the cache may be shared with code that put other tiles in it.
   const hit = src.cache?.get(key);
   if (hit) return check(hit);
-  const tile = check(await src.loader.getChunk(id));
+  signal?.throwIfAborted();
+  const tile = check(await src.loader.getChunk(id, signal ? { signal } : undefined));
+  signal?.throwIfAborted();
   src.cache?.set(key, tile, tile.data?.byteLength ?? tile.buffer?.byteLength ?? 0);
   return tile;
 }
 
 /** Labels → table over a pyramid level (see the header). */
 export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevice): Promise<ZonalTiledResult> {
-  const { level, channels } = opts;
+  const { level, channels, signal } = opts;
+  signal?.throwIfAborted();
   if (channels.length === 0) throw new Error("zonal: no channels");
   const base = channels[0]!.source.ms;
   if (!Number.isInteger(level) || level < 0 || level >= base.levelCount) throw new Error(`zonal: level ${level} is not in the pyramid`);
@@ -178,22 +216,45 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
   } else {
     const src = opts.regions.source;
     let max = 0;
-    const keep: ChunkId[] = [];
     const given = opts.regions.regions;
-    for (const id of all) {
-      const d = (await fetch(src, id)).data;
-      if (!d) {
-        // A device-resident label tile cannot be scanned: its labels would be missing from an
-        // inferred count, so the count must be given.
-        if (given === undefined) throw new Error(`zonal: label tile ${chunkKey(id)} is device-resident; pass regions.regions`);
-        keep.push(id);
-        continue;
+    // Per chunk: whether it holds a label, scanned SCAN_CONCURRENCY chunks at a time; `keep`
+    // stays in row-major chunk order whatever order the fetches settle in.
+    const held = new Array<boolean>(all.length).fill(false);
+    let nextScan = 0;
+    const scanner = async () => {
+      try {
+        await scanFrom();
+      } catch (e) {
+        nextScan = all.length; // the other scanners stop at their next chunk
+        throw e;
       }
-      let m = 0;
-      for (let i = 0; i < d.length; i++) if (d[i]! > m) m = d[i]!;
-      if (m >= 1) keep.push(id);
-      max = Math.max(max, Math.floor(m));
-    }
+    };
+    const scanFrom = async () => {
+      while (nextScan < all.length) {
+        const i = nextScan++;
+        const id = all[i]!;
+        const pins: Pins = [];
+        let d: Float32Array | undefined;
+        try {
+          d = (await fetch(src, id, pins, signal)).data;
+        } finally {
+          unpinAll(pins);
+        }
+        if (!d) {
+          // A device-resident label tile cannot be scanned: its labels would be missing from an
+          // inferred count, so the count must be given.
+          if (given === undefined) throw new Error(`zonal: label tile ${chunkKey(id)} is device-resident; pass regions.regions`);
+          held[i] = true;
+          continue;
+        }
+        let m = 0;
+        for (let j = 0; j < d.length; j++) if (d[j]! > m) m = d[j]!;
+        held[i] = m >= 1;
+        max = Math.max(max, Math.floor(m));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(SCAN_CONCURRENCY, all.length) }, scanner));
+    const keep = all.filter((_, i) => held[i]);
     regions = given ?? max;
     if (!(regions >= 1)) throw new Error("zonal: the label raster has no labels ≥ 1");
     chunks = keep;
@@ -393,9 +454,29 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
      * needs COPY_SRC; a block holding one without it is visited chunk by chunk instead, binding each
      * tile where it is.
      */
-    const visit = async (b: Block, fn: (tile: ZonalTile) => void) => {
-      const tiles = new Map<TiledRaster, Tile[]>();
-      for (const s of rasters) tiles.set(s, await Promise.all(b.members.map((id) => fetch(s, id))));
+    interface Loaded {
+      readonly tiles: Map<TiledRaster, Tile[]>;
+      /** The cache pins the block holds: release once it has been visited. */
+      readonly pins: Pins;
+    }
+    const load = (b: Block): Promise<Loaded> => {
+      // Every raster's members at once: the loaders (and any decode pool behind them) see the
+      // whole block, not one raster at a time.
+      const pins: Pins = [];
+      const p = Promise.all(rasters.map((s) => Promise.all(b.members.map((id) => fetch(s, id, pins, signal))))).then(
+        (got) => ({ tiles: new Map(rasters.map((s, i) => [s, got[i]!])), pins }),
+        (e: unknown) => {
+          // Every fetch pinned its key when called; one still in flight only inserts later.
+          unpinAll(pins);
+          throw e;
+        },
+      );
+      // A look-ahead may reject (a cancelled run) before anything awaits it, or never be awaited
+      // once the run has thrown: mark it handled now. Awaiting it still sees the rejection.
+      p.catch(() => {});
+      return p;
+    };
+    const visit = async (b: Block, tiles: Map<TiledRaster, Tile[]>, fn: (tile: ZonalTile) => void) => {
       const copyable = (t: Tile) => !!t.data || !t.buffer || (t.buffer.buffer.usage & GPUBufferUsage.COPY_SRC) !== 0;
       if (whole(b) || [...tiles.values()].every((ts) => ts.every(copyable))) {
         await visitTiles(b, tiles, fn);
@@ -409,12 +490,46 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
       }
     };
 
+    // One block's tiles across every raster, at f32: what a look-ahead holds on the host.
+    const aheadLimit = opts.prefetchBytes ?? PREFETCH_BYTES;
+    if (!(aheadLimit >= 0)) throw new Error(`zonal: prefetchBytes ${aheadLimit} is not a byte count`);
+    const ahead = rasters.length * blockBytes <= aheadLimit;
+    const order = [...blocks.values()];
+
     const pass = async (name: "range" | "bin" | "collect", fn: (tile: ZonalTile) => void) => {
       let done = 0;
-      for (const b of blocks.values()) {
-        await visit(b, fn);
-        done += b.members.length;
-        opts.onTile?.(name, done, chunks.length);
+      let cur = order.length ? load(order[0]!) : undefined;
+      let next: Promise<Loaded> | undefined;
+      try {
+        for (let i = 0; i < order.length; i++) {
+          const b = order[i]!;
+          // The next block is requested before this one's stragglers arrive, so the loaders are
+          // never left idle at a block boundary, and its tiles come in while this block is
+          // assembled and dispatched. Its cache pins keep this block's tiles from being evicted.
+          next = ahead && i + 1 < order.length ? load(order[i + 1]!) : undefined;
+          const got = await cur!;
+          cur = undefined;
+          try {
+            signal?.throwIfAborted();
+            await visit(b, got.tiles, fn);
+          } finally {
+            // The block's work is submitted: a tile evicted from here on is destroyed only after
+            // the queue has used it.
+            unpinAll(got.pins);
+          }
+          cur = next ?? (i + 1 < order.length ? load(order[i + 1]!) : undefined);
+          next = undefined;
+          done += b.members.length;
+          opts.onTile?.(name, done, chunks.length);
+        }
+      } finally {
+        // A throw abandons the loads in flight: release their pins once they land (a rejected
+        // load has released its own).
+        for (const p of [cur, next])
+          p?.then(
+            (l) => unpinAll(l.pins),
+            () => {},
+          );
       }
     };
 
@@ -424,13 +539,16 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     }
     await pass("bin", (t) => acc.binTile(t));
     const histogram = await acc.read();
+    signal?.throwIfAborted();
     const quantiles = opts.quantiles ?? [0.1, 0.25, 0.5, 0.75, 0.9];
     const names = channels.map((c, i) => c.name ?? `c${i}`);
     if (!opts.exact) return { histogram, table: zonalTable(histogram, { names, quantiles }), tiles: chunks.length };
     const plan = zonalExactPlan(histogram, quantiles);
     acc.beginCollect(plan);
     await pass("collect", (t) => acc.collectTile(t));
-    const exact = zonalExactQuantiles(histogram, plan, await acc.readCollected());
+    const collected = await acc.readCollected();
+    signal?.throwIfAborted();
+    const exact = zonalExactQuantiles(histogram, plan, collected);
     return { histogram, table: zonalTable(histogram, { names, quantiles, exact }), exact, plan, tiles: chunks.length };
   } finally {
     acc.release();
