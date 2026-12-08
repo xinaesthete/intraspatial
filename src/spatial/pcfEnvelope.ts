@@ -628,6 +628,7 @@ export function crossPCFEnvelopeRunner(a0: CellCloud, b0: CellCloud, p: PcfEnvel
     const observed = new Float64Array(B);
     const pairs = pass(0, 0, observed);
     const nBe = lastLanded;
+    if (nBe === 0) throw new Error(`crossPCFEnvelope: no B cells lie at least maxShift=${maxShift} inside the domain`);
     return {
       observed,
       pairs,

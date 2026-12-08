@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { polygonDomain, rectDomain as rectDomainOf } from "#src/spatial/domain";
 import { mulberry32 } from "#src/spatial/kernelAnalysis";
-import { crossPCFEnvelopeRunner, type PcfEnvelopeParams } from "#src/spatial/pcfEnvelope";
+import { crossPCFEnvelope, crossPCFEnvelopeRunner, type PcfEnvelopeParams } from "#src/spatial/pcfEnvelope";
 import type { CellCloud } from "#src/spatial/tcm";
 import { crossPCFEnvelopeGpu, crossPCFMatrixEnvelopeGpu } from "./crossPcfEnvelope";
 
@@ -157,6 +157,9 @@ describe("crossPCFEnvelopeGpu — edge cases the CPU runner defines", () => {
         simulations: 19,
       }),
     ).rejects.toThrow(/no A cells/);
+    const noB: PcfEnvelopeParams = { bbox: [0, 0, 100, 100], rMax: 10, nBins: 2, shift: { edge: "erode", maxShift: 20 }, simulations: 19 };
+    await expect(crossPCFEnvelopeGpu({ xs: [50], ys: [50] }, { xs: [1], ys: [50] }, noB)).rejects.toThrow(/no B cells/);
+    expect(() => crossPCFEnvelope({ xs: [50], ys: [50] }, { xs: [1], ys: [50] }, noB)).toThrow(/no B cells/);
     await expect(
       crossPCFMatrixEnvelopeGpu(
         { xs: [1, 2], ys: [1, 2], typeId: [0, 1] },

@@ -677,6 +677,8 @@ export async function crossPCFEnvelopeGpu(
   );
   // As the CPU runner: no anchors in the measured window is an error, not a p of 1.
   if (res.anchors[0] === 0) throw new Error("crossPCFEnvelopeGpu: no A cells inside the measured window");
+  // Likewise no observed B: the matrix marks the pair untestable (p NaN), so do not rank it.
+  if (res.landed![1] === 0) throw new Error("crossPCFEnvelopeGpu: no B cells inside the measured window");
   const B = res.nBins;
   const total = res.simulations + 1;
   const curves = res.curves!;
