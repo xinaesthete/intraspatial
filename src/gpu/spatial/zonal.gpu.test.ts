@@ -492,4 +492,80 @@ describe("zonal GPU", () => {
       ),
     ).rejects.toThrow(/blockChunks 0/);
   });
+
+  it("tiled driver overlaps fetches: a block's rasters together, the next block ahead, the same table either way; a signal cancels", async () => {
+    const R = 5;
+    const { labels, a, b } = scene(13, R);
+    const ms = axisAlignedMultiscale({ voxelDims0: [W, H, 1], chunkShape: [16, 16, 1], levelCount: 1 });
+    let inFlight = 0;
+    let peak = 0;
+    // The label pre-scan runs first, on its own: peaks count from the passes' first channel fetch.
+    let passes = false;
+    const signals: (AbortSignal | undefined)[] = [];
+    // Each chunk resolves on a later macrotask, so requests made together are in flight together.
+    const slow = (img: ArrayLike<number>, isLabels = false) => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId, o?: { signal?: AbortSignal }): Promise<Tile> {
+          signals.push(o?.signal);
+          passes ||= !isLabels;
+          inFlight++;
+          if (passes) peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 1));
+          inFlight--;
+          const [w, h] = chunkVoxelExtent(ms, id);
+          const data = new Float32Array(w * h);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = img[(id.y * 16 + y) * W + id.x * 16 + x]!;
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", data };
+        },
+      },
+    });
+    const run = async (prefetchBytes: number | undefined, extra: { signal?: AbortSignal; onTile?: () => void } = {}) => {
+      peak = 0;
+      passes = false;
+      signals.length = 0;
+      // Fresh sources (no caches), so every pass fetches.
+      return zonalStatsTiled(
+        {
+          level: 0,
+          regions: { kind: "labels", source: slow(labels, true), regions: R },
+          channels: [
+            { source: slow(a), name: "a" },
+            { source: slow(b), name: "b", range: [-5, 5] },
+          ],
+          bins: 64,
+          exact: true,
+          blockChunks: 2,
+          prefetchBytes,
+          ...extra,
+        },
+        device,
+      );
+    };
+    const serial = await run(0);
+    const serialPeak = peak;
+    const ahead = await run(undefined);
+    const aheadPeak = peak;
+    expect(diff(ahead.histogram, serial.histogram)).toBeUndefined();
+    expect(mismatch(ahead.exact!, serial.exact!)).toBeUndefined();
+    // A 2×2 block of 3 rasters is 12 chunks requested together; looking ahead adds the next block's.
+    expect(serialPeak).toBeGreaterThanOrEqual(12);
+    expect(aheadPeak).toBeGreaterThan(serialPeak);
+
+    const ctl = new AbortController();
+    let blocks = 0;
+    await expect(
+      run(undefined, {
+        signal: ctl.signal,
+        onTile: () => {
+          if (++blocks === 2) ctl.abort(new Error("superseded"));
+        },
+      }),
+    ).rejects.toThrow("superseded");
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((s) => s === ctl.signal)).toBe(true);
+    await expect(run(undefined, { signal: AbortSignal.abort(new Error("gone")) })).rejects.toThrow("gone");
+    // Let the abandoned look-ahead settle before the next test shares the device.
+    await new Promise((r) => setTimeout(r, 20));
+  });
 });
