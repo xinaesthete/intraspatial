@@ -340,6 +340,10 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   const keepY: number[] = [];
   const rawX: number[] = [];
   const rawY: number[] = [];
+  // World coordinates, kept so every host-side membership test and weight uses exactly the values
+  // the CPU runner sees (x − minX + minX need not round-trip).
+  const worldX: number[] = [];
+  const worldY: number[] = [];
   const keepT: number[] = [];
   const wrap = (v: number, L: number) => ((v % L) + L) % L;
   for (let i = 0; i < cells.xs.length; i++) {
@@ -351,6 +355,8 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     keepY.push(torus ? wrap(y - minY, H) : y - minY);
     rawX.push(x - minX);
     rawY.push(y - minY);
+    worldX.push(x);
+    worldY.push(y);
     keepT.push(tIdx.get(cells.typeId[i]!)!);
   }
   const n = keepX.length;
@@ -364,7 +370,7 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
     pts[2 * i + 1] = keepY[i]!;
     ptType[i] = keepT[i]!;
     typeCounts[keepT[i]!]!++;
-    obsIn[i] = torus || domainContains(win.measured, rawX[i]! + minX, rawY[i]! + minY) ? 1 : 0;
+    obsIn[i] = torus || domainContains(win.measured, worldX[i]!, worldY[i]!) ? 1 : 0;
   }
 
   // ---- anchors and their weights, against the measured window ---------------------------------
@@ -382,8 +388,8 @@ export async function crossPCFMatrixEnvelopeGpu(cells: LabelledCells, p: PcfMatr
   const ay = new Float64Array(nAnch);
   const anchorPts = new Float32Array(2 * nAnch);
   for (let t = 0; t < nAnch; t++) {
-    ax[t] = rawX[anchorIdx[t]!]! + minX;
-    ay[t] = rawY[anchorIdx[t]!]! + minY;
+    ax[t] = worldX[anchorIdx[t]!]!;
+    ay[t] = worldY[anchorIdx[t]!]!;
     anchorPts[2 * t] = rawX[anchorIdx[t]!]!;
     anchorPts[2 * t + 1] = rawY[anchorIdx[t]!]!;
   }

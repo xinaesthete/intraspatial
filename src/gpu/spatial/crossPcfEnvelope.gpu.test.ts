@@ -152,6 +152,25 @@ describe("crossPCFEnvelopeGpu — edge cases the CPU runner defines", () => {
     expect(Math.abs(gpu.observed[0]! - cpu.observed[0]!) / cpu.observed[0]!).toBeLessThan(1e-4);
   });
 
+  it("decides observed membership on world coordinates, with a non-zero origin", async () => {
+    // Eroded window starts at x = 10; the stray B sits one ulp below it. (x + 100) − 100 rounds to 10.
+    const justOutside = 9.999999999999998;
+    const a: CellCloud = { xs: [10.5], ys: [50] };
+    const b: CellCloud = { xs: [justOutside, 80], ys: [50, 50] };
+    const p: PcfEnvelopeParams = {
+      domain: rectDomainOf([-100, -100, 300, 300]),
+      rMax: 4,
+      nBins: 2,
+      shift: { edge: "erode", maxShift: 110 },
+      shifts: Array.from({ length: 19 }, () => [0, 0] as [number, number]),
+    };
+    const cpu = cpuCurves(a, b, p);
+    const gpu = await crossPCFEnvelopeGpu(a, b, p);
+    expect(cpu.result.nB).toBe(1);
+    expect(gpu.nB).toBe(1);
+    expect(gpu.observed[0]).toBe(0);
+  });
+
   it("forwards roiArea, refuses a self-pair, an empty eroded A and a fractional batch", async () => {
     const rnd = mulberry32(21);
     const a = clusters(10, 5, 5, 100, rnd).cloud;
