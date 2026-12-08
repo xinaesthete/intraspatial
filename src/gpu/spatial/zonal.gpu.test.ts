@@ -552,6 +552,65 @@ describe("zonal GPU", () => {
     expect(serialPeak).toBeGreaterThanOrEqual(12);
     expect(aheadPeak).toBeGreaterThan(serialPeak);
 
+    // A cache that holds one chunk and destroys device tiles it evicts: the look-ahead's
+    // insertions must not evict a tile its block has yet to bind (blocks of 1 bind in place).
+    const dead = new Set<GPUBuffer>();
+    const evicting = (img: ArrayLike<number>) => {
+      const src = slow(img);
+      return {
+        ms,
+        cache: new TileCache<Tile>({
+          maxBytes: 16 * 16 * 4,
+          dispose: (t) => {
+            if (!t.buffer) return;
+            dead.add(t.buffer.buffer);
+            t.buffer.buffer.destroy();
+          },
+        }),
+        loader: {
+          async getChunk(id: ChunkId, o?: { signal?: AbortSignal }): Promise<Tile> {
+            const t = await src.loader.getChunk(id, o);
+            const buffer = upload(t.data!, "zonal-test:evictable-tile");
+            const lease = { id: 0, usage: buffer.usage, capacity: buffer.size };
+            return { ...t, data: undefined, buffer: { buffer, byteLength: t.data!.byteLength, lease } };
+          },
+        },
+      };
+    };
+    // Spies call through; each checks, at bind time, that no buffer it is handed was evicted.
+    let boundDead = 0;
+    const spies = (["rangeTile", "binTile", "collectTile"] as const).map((m) => {
+      const original: unknown = Reflect.get(ZonalAccumulator.prototype, m);
+      return vi.spyOn(ZonalAccumulator.prototype, m).mockImplementation(function (this: ZonalAccumulator, t: ZonalTile) {
+        if ([t.labels.buffer, ...t.channels.map((c) => c.plane.buffer)].some((x) => dead.has(x))) boundDead++;
+        Reflect.apply(original as (t: ZonalTile) => void, this, [t]);
+      });
+    });
+    try {
+      for (const blockChunks of [1, 2]) {
+        const res = await zonalStatsTiled(
+          {
+            level: 0,
+            regions: { kind: "labels", source: evicting(labels), regions: R },
+            channels: [
+              { source: evicting(a), name: "a" },
+              { source: evicting(b), name: "b", range: [-5, 5] },
+            ],
+            bins: 64,
+            exact: true,
+            blockChunks,
+          },
+          device,
+        );
+        expect(diff(res.histogram, serial.histogram), `blocks of ${blockChunks}`).toBeUndefined();
+        expect(mismatch(res.exact!, serial.exact!), `blocks of ${blockChunks}`).toBeUndefined();
+      }
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+    }
+    expect(dead.size).toBeGreaterThan(0);
+    expect(boundDead).toBe(0);
+
     const ctl = new AbortController();
     let blocks = 0;
     await expect(

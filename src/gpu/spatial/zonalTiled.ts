@@ -125,8 +125,25 @@ function sameGrid(a: Multiscale, b: Multiscale, level: number): boolean {
   return da[0] === db[0] && da[1] === db[1] && a.chunkShape[0] === b.chunkShape[0] && a.chunkShape[1] === b.chunkShape[1];
 }
 
-async function fetch(src: TiledRaster, id: ChunkId, signal?: AbortSignal): Promise<Tile> {
+/** Cache pins a block holds, released once the block is visited (or abandoned). */
+type Pins = [TileCache<Tile>, string][];
+
+const unpinAll = (pins: Pins) => {
+  for (const [cache, key] of pins) cache.unpin(key);
+  pins.length = 0;
+};
+
+/**
+ * Load one chunk through the source's cache. The key is pinned (into `pins`) before the cache
+ * is touched, so that no other insertion evicts — and disposes — the tile while its block is
+ * pending: with a look-ahead, the next block's chunks arrive while this one's are still in use.
+ */
+async function fetch(src: TiledRaster, id: ChunkId, pins: Pins, signal?: AbortSignal): Promise<Tile> {
   const key = chunkKey(id);
+  if (src.cache) {
+    src.cache.pin(key);
+    pins.push([src.cache, key]);
+  }
   const check = (tile: Tile): Tile => {
     if (elementLanes(tile.element) !== 1 || tile.dims[2] !== 1) throw new Error(`zonal: tile ${key} must be a scalar plane`);
     return tile;
@@ -216,7 +233,13 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
       while (nextScan < all.length) {
         const i = nextScan++;
         const id = all[i]!;
-        const d = (await fetch(src, id, signal)).data;
+        const pins: Pins = [];
+        let d: Float32Array | undefined;
+        try {
+          d = (await fetch(src, id, pins, signal)).data;
+        } finally {
+          unpinAll(pins);
+        }
         if (!d) {
           // A device-resident label tile cannot be scanned: its labels would be missing from an
           // inferred count, so the count must be given.
@@ -431,11 +454,22 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
      * needs COPY_SRC; a block holding one without it is visited chunk by chunk instead, binding each
      * tile where it is.
      */
-    const load = (b: Block): Promise<Map<TiledRaster, Tile[]>> => {
+    interface Loaded {
+      readonly tiles: Map<TiledRaster, Tile[]>;
+      /** The cache pins the block holds: release once it has been visited. */
+      readonly pins: Pins;
+    }
+    const load = (b: Block): Promise<Loaded> => {
       // Every raster's members at once: the loaders (and any decode pool behind them) see the
       // whole block, not one raster at a time.
-      const p = Promise.all(rasters.map((s) => Promise.all(b.members.map((id) => fetch(s, id, signal))))).then(
-        (got) => new Map(rasters.map((s, i) => [s, got[i]!])),
+      const pins: Pins = [];
+      const p = Promise.all(rasters.map((s) => Promise.all(b.members.map((id) => fetch(s, id, pins, signal))))).then(
+        (got) => ({ tiles: new Map(rasters.map((s, i) => [s, got[i]!])), pins }),
+        (e: unknown) => {
+          // Every fetch pinned its key when called; one still in flight only inserts later.
+          unpinAll(pins);
+          throw e;
+        },
       );
       // A look-ahead may reject (a cancelled run) before anything awaits it, or never be awaited
       // once the run has thrown: mark it handled now. Awaiting it still sees the rejection.
@@ -465,18 +499,37 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     const pass = async (name: "range" | "bin" | "collect", fn: (tile: ZonalTile) => void) => {
       let done = 0;
       let cur = order.length ? load(order[0]!) : undefined;
-      for (let i = 0; i < order.length; i++) {
-        const b = order[i]!;
-        // The next block is requested before this one's stragglers arrive, so the loaders are never
-        // left idle at a block boundary, and its tiles come in while this block is assembled and
-        // dispatched. A throw abandons it (`load` has marked its rejection handled).
-        const next = ahead && i + 1 < order.length ? load(order[i + 1]!) : undefined;
-        const tiles = await cur!;
-        signal?.throwIfAborted();
-        await visit(b, tiles, fn);
-        cur = next ?? (i + 1 < order.length ? load(order[i + 1]!) : undefined);
-        done += b.members.length;
-        opts.onTile?.(name, done, chunks.length);
+      let next: Promise<Loaded> | undefined;
+      try {
+        for (let i = 0; i < order.length; i++) {
+          const b = order[i]!;
+          // The next block is requested before this one's stragglers arrive, so the loaders are
+          // never left idle at a block boundary, and its tiles come in while this block is
+          // assembled and dispatched. Its cache pins keep this block's tiles from being evicted.
+          next = ahead && i + 1 < order.length ? load(order[i + 1]!) : undefined;
+          const got = await cur!;
+          cur = undefined;
+          try {
+            signal?.throwIfAborted();
+            await visit(b, got.tiles, fn);
+          } finally {
+            // The block's work is submitted: a tile evicted from here on is destroyed only after
+            // the queue has used it.
+            unpinAll(got.pins);
+          }
+          cur = next ?? (i + 1 < order.length ? load(order[i + 1]!) : undefined);
+          next = undefined;
+          done += b.members.length;
+          opts.onTile?.(name, done, chunks.length);
+        }
+      } finally {
+        // A throw abandons the loads in flight: release their pins once they land (a rejected
+        // load has released its own).
+        for (const p of [cur, next])
+          p?.then(
+            (l) => unpinAll(l.pins),
+            () => {},
+          );
       }
     };
 
