@@ -1,5 +1,31 @@
 # intraspatial
 
+## 0.5.0
+
+### Minor Changes
+
+- a4816c2: Cross-PCF significance envelopes for every ordered type pair on the GPU (`crossPCFMatrixEnvelopeGpu`,
+  and `crossPCFEnvelopeGpu` for one pair), with Benjamini–Hochberg q-values across pairs. The shift null
+  now runs on any window: `shift: { edge: "erode", maxShift }` (in `crossPCFEnvelope` too) shifts B by at
+  most `maxShift` without wrapping and measures both the observed and null curves only on the part of
+  the region at least `maxShift` from its edge. The result's `window` says what was tested and carries
+  the caveat for display. New `erodeDomain`, `dilateDomain`, `domainToMask` and an n-dimensional
+  world-unit distance transform `edtWorld`. `globalRankEnvelope` ranks by sorting (same results, much
+  faster with many simulations).
+
+### Patch Changes
+
+- f336814: `splatDensityResident` records its splat, copy and de-pad on separate labelled command encoders (`splatDensity:resident`, `splatDensity:copy`, `splatDensity:depad`), submitted together in the same order. A device error now names the step that failed. The GPU work is unchanged.
+- ab66b99: `zonalStatsTiled` overlaps fetching with the rest of the run: a block's chunks are requested for
+  every raster at once rather than one raster after another, the next block's are requested while
+  the current one's arrive and are dispatched (new `prefetchBytes` option, default 256 MiB per block,
+  0 turns it off), and the label pre-scan reads 16 chunks at a time. New `signal` option cancels a
+  run; `Loader.getChunk` takes an optional `{ signal }`, which loaders may ignore.
+  
+  `TileCache` gains `pin` and `unpin`: a pinned key is never evicted by the byte ceiling, and the
+  last `unpin` trims back to it. `zonalStatsTiled` pins each block's chunks until the block is
+  visited, so a small cache whose `dispose` destroys device buffers cannot free a tile still in use.
+
 ## 0.4.1
 
 ### Patch Changes
