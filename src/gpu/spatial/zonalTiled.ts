@@ -14,14 +14,15 @@
 // next block's are requested while the current one's arrive and are dispatched (`prefetchBytes`),
 // so a decode pool behind the loaders has a block's worth of work queued rather than one raster's.
 //
-// Every source must share the level's grid (voxel dims and chunk shape): registered rasters do.
-// Polygons are in level-0 ARRAY space (x = column, y = row; pixel (i, j) covers [i, i+1) × [j, j+1)),
-// and a level-L pixel is inside when its centre — mapped to level 0 the way `chunkArrayBox` maps
-// chunks — is.
-import { chunkCounts, chunkVoxelExtent, levelVoxelDims } from "#src/datasource/multiscale";
+// Every source must share the level's grid (voxel dims, chunk shape and placement): registered
+// rasters do. Polygons are in level-0 ARRAY space (x = column, y = row; pixel (i, j) covers
+// [i, i+1) × [j, j+1)), and a level-L pixel is inside when its centre is, mapped to level 0 by the
+// level's transform (`levelToLevel0`, as `chunkArrayBox` maps chunks): the declared scale and
+// translation from the store's multiscales when the level has them, else the ratio of the dims.
+import { chunkCounts, chunkVoxelExtent, levelToLevel0, levelVoxelDims } from "#src/datasource/multiscale";
 import type { TileCache } from "#src/datasource/tileCache";
 import { chunkKey } from "#src/datasource/tileCache";
-import type { ChunkId, Loader, Multiscale, Tile } from "#src/datasource/types";
+import type { ChunkId, LevelTransform, Loader, Multiscale, Tile } from "#src/datasource/types";
 import { elementLanes } from "#src/gpu/graph/handle";
 import type { PolygonDomain } from "#src/spatial/domain";
 import {
@@ -66,6 +67,9 @@ export type ZonalRegions =
 
 export interface ZonalTiledOptions {
   readonly level: number;
+  /** Level-`level` array → level-0 array, for placing polygons over the level. Default: the
+   *  sources' `levelToLevel0(ms, level)` (the declared `ms.levelTransforms`, else the dims ratio). */
+  readonly levelTransform?: LevelTransform;
   readonly regions: ZonalRegions;
   readonly channels: readonly ZonalTiledChannel[];
   /** Bins per row. Default 1024. */
@@ -119,10 +123,14 @@ interface Block {
   readonly members: ChunkId[];
 }
 
-function sameGrid(a: Multiscale, b: Multiscale, level: number): boolean {
+function sameGrid(a: Multiscale, b: Multiscale, level: number, placed: boolean): boolean {
   const da = levelVoxelDims(a, level);
   const db = levelVoxelDims(b, level);
-  return da[0] === db[0] && da[1] === db[1] && a.chunkShape[0] === b.chunkShape[0] && a.chunkShape[1] === b.chunkShape[1];
+  if (!(da[0] === db[0] && da[1] === db[1] && a.chunkShape[0] === b.chunkShape[0] && a.chunkShape[1] === b.chunkShape[1])) return false;
+  if (!placed) return true;
+  const ta = levelToLevel0(a, level);
+  const tb = levelToLevel0(b, level);
+  return [0, 1].every((i) => ta.scale[i] === tb.scale[i] && ta.translation[i] === tb.translation[i]);
 }
 
 /** Cache pins a block holds, released once the block is visited (or abandoned). */
@@ -169,14 +177,20 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     c.support === undefined ? [] : Array.isArray(c.support) ? (c.support as TiledRaster[]) : [c.support as TiledRaster],
   );
   const regionSrc = opts.regions.kind === "labels" ? opts.regions.source : undefined;
+  // Placement matters only for polygons, and only when it is not given.
+  const placed = opts.regions.kind === "polygons" && !opts.levelTransform;
   for (const s of [...channels.map((c) => c.source), ...supports.flat(), ...(regionSrc ? [regionSrc] : [])]) {
-    if (!sameGrid(base, s.ms, level)) throw new Error("zonal: every source must share level dims and chunk shape");
+    if (!sameGrid(base, s.ms, level, placed)) throw new Error("zonal: every source must share level dims, chunk shape and placement");
   }
 
-  const [d0x, d0y] = base.voxelDims0;
   const [dLx, dLy] = levelVoxelDims(base, level);
-  const sx = d0x / dLx;
-  const sy = d0y / dLy;
+  // Level-L array → level-0 array: x0 = sx·x + tx (and y).
+  const toLevel0 = opts.levelTransform ?? levelToLevel0(base, level);
+  const [sx, sy] = toLevel0.scale;
+  const [tx, ty] = toLevel0.translation;
+  if (!(sx > 0 && sy > 0 && Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(tx) && Number.isFinite(ty))) {
+    throw new Error("zonal: the level transform must have a positive, finite scale and a finite translation");
+  }
   const [cw, ch] = base.chunkShape;
   const counts = chunkCounts(base, level);
   const all: ChunkId[] = [];
@@ -193,7 +207,7 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     regions = polygons.length;
     if (regions === 0) throw new Error("zonal: no polygons");
     layers = polygonLayers(polygons);
-    // Chunk x meets a box when b0 < (x + 1)·W and b2 > x·W (W = a chunk's level-0 width).
+    // Chunk x meets a box when b0 − tx < (x + 1)·W and b2 − tx > x·W (W = a chunk's level-0 width).
     const span = (lo: number, hi: number, size: number, n: number): [number, number] => [
       Math.max(0, Math.floor(lo / size)),
       Math.min(n - 1, Math.ceil(hi / size) - 1),
@@ -201,8 +215,8 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
     layers.forEach((layer, li) => {
       for (const p of layer) {
         const b = polygons[p]!.bbox;
-        const [x0, x1] = span(b[0], b[2], cw * sx, counts[0]);
-        const [y0, y1] = span(b[1], b[3], ch * sy, counts[1]);
+        const [x0, x1] = span(b[0] - tx, b[2] - tx, cw * sx, counts[0]);
+        const [y0, y1] = span(b[1] - ty, b[3] - ty, ch * sy, counts[1]);
         for (let y = y0; y <= y1; y++)
           for (let x = x0; x <= x1; x++) {
             const key = chunkKey({ level, x, y, z: 0 });
@@ -434,7 +448,9 @@ export async function zonalStatsTiled(opts: ZonalTiledOptions, device?: GPUDevic
         fn({ labels, channels: planes, visits: visits() });
         return;
       }
-      const frame = { width: w, height: h, originX: b.x0 * sx, originY: b.y0 * sy, scaleX: sx, scaleY: sy };
+      // Pixel (i, j) of the block is level point (x0 + i + ½, y0 + j + ½): its centre in level 0 is
+      // (x0·sx + tx + (i + ½)·sx, …), the frame's origin + (i + ½)·scale.
+      const frame = { width: w, height: h, originX: b.x0 * sx + tx, originY: b.y0 * sy + ty, scaleX: sx, scaleY: sy };
       for (const [li, layer] of layers.entries()) {
         const n = visits(li);
         if (n === 0) continue;

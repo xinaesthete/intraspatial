@@ -3,7 +3,7 @@
 // voxel size that the Nyquist selection compares against the projected pixel pitch.
 
 import { type Aabb, length, type Vec3, worldAabbOfArrayBox } from "./math";
-import { bytesPerSample, type Multiscale, worldFromArrayOf } from "./types";
+import { bytesPerSample, type LevelTransform, type Multiscale, worldFromArrayOf } from "./types";
 
 const ceilDiv = (a: number, b: number): number => Math.ceil(a / b);
 
@@ -30,22 +30,40 @@ export function chunkVoxelExtent(ms: Multiscale, id: { level: number; x: number;
   return [e(v[0], c[0], id.x), e(v[1], c[1], id.y), e(v[2], c[2], id.z)];
 }
 
-/** The chunk's box in **level-0 array units**, from the chunk's *fractional* coverage of its level
- *  scaled to the full extent — so every level maps to the same world box and cross-level tiles align
- *  exactly (rather than a level-L chunk being placed at `2^L·chunkShape`, which drifts from the real
- *  data when the pyramid isn't exactly halving). Returns `[min, max]`. */
+const IDENTITY_LEVEL: LevelTransform = { scale: [1, 1, 1], translation: [0, 0, 0] };
+
+/** Level-L array → level-0 array: the level's declared transform (`ms.levelTransforms`) when it
+ *  has one, else the ratio of level 0's dims to level L's with no translation (a store that
+ *  declares nothing). Level 0 is always the identity. */
+export function levelToLevel0(ms: Multiscale, level: number): LevelTransform {
+  if (level === 0) return IDENTITY_LEVEL;
+  const declared = ms.levelTransforms?.[level];
+  if (declared) return declared;
+  const d0 = ms.voxelDims0;
+  const dL = levelVoxelDims(ms, level);
+  return { scale: [d0[0] / dL[0], d0[1] / dL[1], d0[2] / dL[2]], translation: [0, 0, 0] };
+}
+
+/** The chunk's box in **level-0 array units**: its level-L voxel span (clamped to the level),
+ *  through the level's declared transform when it has one (`levelToLevel0`). A level that declares
+ *  nothing is placed by its *fractional* coverage of the level scaled to the full extent, so every
+ *  such level maps to the same box and cross-level tiles align exactly (rather than a level-L chunk
+ *  being placed at `2^L·chunkShape`, which drifts from the real data when the pyramid isn't exactly
+ *  halving). Returns `[min, max]`. */
 export function chunkArrayBox(ms: Multiscale, id: { level: number; x: number; y: number; z: number }): [Vec3, Vec3] {
   const [cx, cy, cz] = ms.chunkShape;
-  const [d0x, d0y, d0z] = ms.voxelDims0;
-  const [dLx, dLy, dLz] = levelVoxelDims(ms, id.level);
-  // level-voxel span of this chunk (clamped to the level) → fraction of the level → level-0 units.
-  const edge = (i: number, cw: number, dL: number, d0: number): [number, number] => [
-    (Math.min(i * cw, dL) / dL) * d0,
-    (Math.min((i + 1) * cw, dL) / dL) * d0,
+  const d0 = ms.voxelDims0;
+  const dL = levelVoxelDims(ms, id.level);
+  const declared = id.level === 0 ? undefined : ms.levelTransforms?.[id.level];
+  // level-voxel coordinate → level-0 units on axis a (the undeclared form kept as it always was).
+  const at = (v: number, a: 0 | 1 | 2): number => (declared ? v * declared.scale[a] + declared.translation[a] : (v / dL[a]) * d0[a]);
+  const edge = (i: number, cw: number, a: 0 | 1 | 2): [number, number] => [
+    at(Math.min(i * cw, dL[a]), a),
+    at(Math.min((i + 1) * cw, dL[a]), a),
   ];
-  const [lox, hix] = edge(id.x, cx, dLx, d0x);
-  const [loy, hiy] = edge(id.y, cy, dLy, d0y);
-  const [loz, hiz] = edge(id.z, cz, dLz, d0z);
+  const [lox, hix] = edge(id.x, cx, 0);
+  const [loy, hiy] = edge(id.y, cy, 1);
+  const [loz, hiz] = edge(id.z, cz, 2);
   return [
     [lox, loy, loz],
     [hix, hiy, hiz],
