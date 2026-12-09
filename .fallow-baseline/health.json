@@ -25,6 +25,11 @@
         "count": 1
       }
     },
+    "docs-site/src/components/ScanExplainer.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "docs-site/src/components/dancer/BreedingStrip.tsx": {
       "crap_moderate": {
         "count": 1
@@ -117,15 +122,95 @@
         "count": 2
       }
     },
-    "playground/src/App.tsx": {
+    "packages/deck/src/BondLayer.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/DensityLayer.ts": {
       "complexity_critical": {
-        "count": 2
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/IsoSurfaceLayer.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/ParticleLayer.ts": {
+      "complexity_critical": {
+        "count": 1
       },
       "crap_critical": {
         "count": 2
       },
       "crap_high": {
-        "count": 5
+        "count": 1
+      }
+    },
+    "packages/deck/src/SurfaceLayer.ts": {
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "packages/deck/src/TcmLayer.ts": {
+      "complexity_high": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "packages/deck/src/TraceLayer.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/TubeLayer.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/cartoon.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "packages/deck/src/packPoints.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/App.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 4
       },
       "crap_moderate": {
         "count": 4
@@ -147,7 +232,7 @@
         "count": 1
       },
       "crap_moderate": {
-        "count": 1
+        "count": 4
       }
     },
     "playground/src/GroupNode.tsx": {
@@ -183,7 +268,10 @@
         "count": 4
       },
       "crap_high": {
-        "count": 3
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 1
       }
     },
     "playground/src/R3fSpike.tsx": {
@@ -216,7 +304,7 @@
         "count": 1
       }
     },
-    "playground/src/cellModesMain.ts": {
+    "playground/src/cellModesLegacyMain.ts": {
       "complexity_critical": {
         "count": 1
       },
@@ -247,6 +335,33 @@
         "count": 6
       }
     },
+    "playground/src/cells/CellModes.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/cells/ChannelSource.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/cells/cellChannels.ts": {
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "playground/src/datasource/brickSource.ts": {
       "crap_moderate": {
         "count": 2
@@ -259,10 +374,10 @@
     },
     "playground/src/datasource/cellTable.ts": {
       "complexity_critical": {
-        "count": 2
+        "count": 3
       },
       "crap_critical": {
-        "count": 4
+        "count": 5
       },
       "crap_high": {
         "count": 5
@@ -283,6 +398,11 @@
       },
       "crap_moderate": {
         "count": 4
+      }
+    },
+    "playground/src/datasource/htj2kWorkerPool.ts": {
+      "crap_moderate": {
+        "count": 1
       }
     },
     "playground/src/datasource/imageContext.ts": {
@@ -324,11 +444,22 @@
       }
     },
     "playground/src/datasource/naiveVolumeRenderer.ts": {
-      "crap_moderate": {
+      "crap_high": {
         "count": 1
       }
     },
     "playground/src/datasource/overlays.ts": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "playground/src/datasource/pointsTileLoader.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 6
+      },
       "crap_moderate": {
         "count": 2
       }
@@ -421,6 +552,99 @@
         "count": 1
       }
     },
+    "playground/src/deck/SpatialDeckView.tsx": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "playground/src/deck/useGlobalDevice.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/deck/useSharedDevice.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/density/DensityDemo.tsx": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/density3d/Density3D.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "playground/src/density3d/useVolumeDensity.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "playground/src/fold/FoldSynth.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/fold/MatrixEditor.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/fold/pairMatrixRenderer.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/fold/structures.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/fold/useFold.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/fold/useMetaballs.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
     "playground/src/geometryMain.ts": {
       "crap_high": {
         "count": 1
@@ -442,6 +666,83 @@
         "count": 2
       }
     },
+    "playground/src/hooks/useSpatialData.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/GramModesLayer.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "playground/src/modes/HistogramChart.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "playground/src/modes/LoadingsChart.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/ModeLegend.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/ModeMap.tsx": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/PageControls.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/ScreeChart.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/WandCharts.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/modes/useWand.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
     "playground/src/rasterStatMain.ts": {
       "crap_high": {
         "count": 1
@@ -451,6 +752,76 @@
       }
     },
     "playground/src/raymarchMain.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/selection/MaskStats.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/selection/useMapSelection.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/selection/useMapTools.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/selection/useMaskPainting.ts": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "playground/src/selection/worldMask.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 4
+      },
       "crap_moderate": {
         "count": 1
       }
@@ -482,12 +853,127 @@
         "count": 2
       }
     },
+    "playground/src/springs/Charts.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/springs/MapEditor.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "playground/src/springs/SpringsDemo.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/springs/TissueSim.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "playground/src/springs/draw.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "playground/src/springs/seedFromCells.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "playground/src/springs/springsLayers.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/springs/useSimulation.ts": {
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "playground/src/subgraphs.ts": {
       "crap_critical": {
         "count": 1
       },
       "crap_high": {
         "count": 1
+      }
+    },
+    "playground/src/transcript/NichePanel.tsx": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/transcript/TranscriptModes.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 5
+      }
+    },
+    "playground/src/transcript/channelModel.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/transcript/nicheWorker.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/transcript/useGeneModules.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/src/transcript/useNicheMap.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 2
       }
     },
     "playground/src/umapMain.ts": {
@@ -504,7 +990,7 @@
         "count": 7
       }
     },
-    "scripts/guarded.mjs": {
+    "playground/src/wand/BoundaryLayer.ts": {
       "crap_critical": {
         "count": 1
       },
@@ -512,50 +998,58 @@
         "count": 1
       }
     },
-    "scripts/mdv-h5-to-zarr.ts": {
+    "playground/src/wand/WandPanel.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "playground/src/wand/boundaryStrength.ts": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 3
+      }
+    },
+    "playground/src/wand/gradedNecks.ts": {
       "complexity_critical": {
         "count": 1
       },
       "crap_critical": {
         "count": 1
       },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "playground/src/wand/useBoundaryField.ts": {
       "crap_high": {
         "count": 2
+      }
+    },
+    "playground/src/wand/wandPatch.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "playground/vite.config.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
       },
       "crap_moderate": {
         "count": 1
-      }
-    },
-    "scripts/mdv-pcf-parity.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 2
-      }
-    },
-    "scripts/mdv-quadrat-parity.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 2
-      }
-    },
-    "scripts/umap-bench.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 3
-      },
-      "crap_high": {
-        "count": 1
-      }
-    },
-    "scripts/umap-obsm.ts": {
-      "crap_high": {
-        "count": 4
       }
     },
     "src/datasource/annDataIo.ts": {
@@ -569,6 +1063,25 @@
       },
       "crap_moderate": {
         "count": 3
+      }
+    },
+    "src/datasource/points.test.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/datasource/points.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
       }
     },
     "src/datasource/select.ts": {
@@ -636,14 +1149,31 @@
       "complexity_critical": {
         "count": 1
       },
+      "complexity_high": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 3
+      },
       "crap_critical": {
         "count": 1
       },
       "crap_high": {
         "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
       }
     },
     "src/gpu/graph/graph.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/convolveSeparable.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
       "crap_moderate": {
         "count": 1
       }
@@ -653,8 +1183,163 @@
         "count": 1
       }
     },
+    "src/gpu/graph/ops/springs/adhesion.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/bondRules.ts": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "complexity_high": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 3
+      }
+    },
+    "src/gpu/graph/ops/springs/csynthPairs.ts": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "complexity_high": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/gpu/graph/ops/springs/leaders.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/outward.ts": {
+      "complexity_high": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/gpu/graph/ops/springs/pairDensity.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/pairInterpreter.ts": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/gpu/graph/ops/springs/pushApart.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/springForce.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/springIntegrate.ts": {
+      "complexity_moderate": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/gpu/graph/ops/springs/springOps.gpu.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/springRules.gpu.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/torsionForce.ts": {
+      "complexity_high": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/springs/traction.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/ops/zonal.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "src/gpu/graph/ringBuffer.ts": {
       "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/graph/wand.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
         "count": 1
       }
     },
@@ -706,6 +1391,113 @@
         "count": 1
       }
     },
+    "src/gpu/sim/springs/faces.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/graph.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/growth.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/lines.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/readouts.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/scenarios.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/gpu/sim/springs/sim.ts": {
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/gpu/sim/springs/springs.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/springsGpu.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/state.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/step.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/sim/springs/turnover.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/spatial/anchorScreenGpu.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
     "src/gpu/spatial/anni.ts": {
       "complexity_moderate": {
         "count": 1
@@ -713,6 +1505,22 @@
     },
     "src/gpu/spatial/convolveSeparable.ts": {
       "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/spatial/crossPcfEnvelope.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/gpu/spatial/decimate.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
         "count": 1
       }
     },
@@ -746,6 +1554,9 @@
       },
       "crap_critical": {
         "count": 1
+      },
+      "crap_high": {
+        "count": 1
       }
     },
     "src/gpu/spatial/gramTerrain.ts": {
@@ -753,21 +1564,23 @@
         "count": 1
       },
       "crap_critical": {
-        "count": 2
-      },
-      "crap_high": {
-        "count": 2
+        "count": 1
       },
       "crap_moderate": {
-        "count": 2
+        "count": 1
       }
     },
-    "src/gpu/spatial/imageOverlayWgsl.ts": {
-      "crap_high": {
+    "src/gpu/spatial/gridIndex.gpu.test.ts": {
+      "crap_moderate": {
         "count": 1
       }
     },
     "src/gpu/spatial/knn.gpu.test.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/spatial/knn.ts": {
       "complexity_moderate": {
         "count": 1
       }
@@ -802,10 +1615,20 @@
         "count": 1
       }
     },
+    "src/gpu/spatial/splatVolume.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "src/gpu/spatial/tcm.ts": {
       "complexity_moderate": {
         "count": 2
       },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/gpu/spatial/tcmRender.ts": {
       "crap_moderate": {
         "count": 1
       }
@@ -818,7 +1641,28 @@
         "count": 1
       }
     },
-    "src/spatial/bucketGrid.test.ts": {
+    "src/gpu/spatial/zonal.ts": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/gpu/spatial/zonalTiled.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/gpu/tiles/assemble.gpu.test.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/spatial/anchorScreen.ts": {
+      "complexity_high": {
+        "count": 1
+      },
       "complexity_moderate": {
         "count": 1
       },
@@ -826,12 +1670,26 @@
         "count": 1
       }
     },
-    "src/spatial/bucketGrid.ts": {
+    "src/spatial/bucketGrid.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
       "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
         "count": 1
       }
     },
     "src/spatial/cellCsv.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/spatial/channelBins.ts": {
       "complexity_moderate": {
         "count": 1
       }
@@ -849,8 +1707,55 @@
         "count": 1
       }
     },
+    "src/spatial/domain.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/spatial/domain.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/spatial/domainMorphology.ts": {
+      "complexity_high": {
+        "count": 2
+      }
+    },
     "src/spatial/eigenSym.ts": {
       "complexity_critical": {
+        "count": 1
+      }
+    },
+    "src/spatial/emeans.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
         "count": 1
       }
     },
@@ -859,8 +1764,38 @@
         "count": 1
       }
     },
+    "src/spatial/geneModules.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/spatial/geneModules.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
     "src/spatial/gram.ts": {
       "complexity_critical": {
+        "count": 1
+      }
+    },
+    "src/spatial/histogram.ts": {
+      "complexity_moderate": {
         "count": 1
       }
     },
@@ -877,15 +1812,28 @@
         "count": 1
       }
     },
-    "src/spatial/pcf.ts": {
-      "complexity_critical": {
-        "count": 3
-      },
+    "src/spatial/patchGrid.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/spatial/patchGrid.ts": {
       "complexity_high": {
         "count": 1
       },
-      "crap_critical": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/spatial/pcf.ts": {
+      "complexity_critical": {
         "count": 2
+      },
+      "complexity_high": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 1
       }
     },
     "src/spatial/pcfBootstrap.ts": {
@@ -898,16 +1846,16 @@
     },
     "src/spatial/pcfEnvelope.ts": {
       "complexity_high": {
-        "count": 1
+        "count": 3
       },
       "complexity_moderate": {
         "count": 1
       },
       "crap_high": {
-        "count": 1
+        "count": 2
       },
       "crap_moderate": {
-        "count": 4
+        "count": 2
       }
     },
     "src/spatial/permute.ts": {
@@ -917,6 +1865,11 @@
     },
     "src/spatial/persistence.ts": {
       "complexity_critical": {
+        "count": 1
+      }
+    },
+    "src/spatial/pointGrid.ts": {
+      "complexity_moderate": {
         "count": 1
       }
     },
@@ -940,6 +1893,14 @@
         "count": 1
       },
       "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/spatial/regions.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
         "count": 1
       }
     },
@@ -977,6 +1938,17 @@
         "count": 1
       }
     },
+    "src/spatial/transcriptChannels.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "src/spatial/umapGraph.ts": {
       "complexity_critical": {
         "count": 1
@@ -990,6 +1962,25 @@
         "count": 2
       }
     },
+    "src/spatial/zonal.test.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/spatial/zonal.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 3
+      }
+    },
     "vite.lib.config.ts": {
       "crap_moderate": {
         "count": 1
@@ -1000,49 +1991,99 @@
   "target_keys": [
     "docs-site/src/components/dancer/matrix.ts:dead code",
     "playground/src/grouping.ts:circular dependency",
+    "playground/src/datasource/pointsTileLoader.ts:high impact",
+    "playground/src/transcript/TranscriptModes.tsx:complexity",
     "playground/src/Preview.tsx:untested risk",
-    "src/geometry/placement.ts:high impact",
+    "playground/src/wand/WandPanel.tsx:complexity",
     "playground/src/examples.ts:dead code",
-    "docs-site/src/lib/dwt.ts:dead code",
-    "playground/src/cellStatsMain.ts:complexity",
-    "src/gpu/graph/memory.ts:high impact",
-    "src/spatial/knnDescent.ts:complexity",
-    "playground/src/datasource/umapSource.ts:complexity",
+    "playground/src/hooks/useAsync.ts:high impact",
     "playground/src/datasource/cellTable.ts:complexity",
-    "playground/src/App.tsx:complexity",
-    "playground/src/FieldTooltip.tsx:untested risk",
-    "docs-site/src/lib/oklabTsl.ts:dead code",
-    "src/spatial/pcf.ts:complexity",
-    "src/gpu/sim/hspf/hspf.gpu.test.ts:untested risk",
-    "playground/src/subgraphs.ts:circular dependency",
-    "src/gpu/spatial/gramModes.ts:complexity",
-    "src/spatial/eigenSym.ts:complexity",
-    "src/spatial/persistence.ts:high impact",
     "src/gpu/graph/executor.ts:complexity",
-    "src/gpu/sim/vec3.ts:high impact",
-    "src/spatial/pcfBootstrap.ts:complexity",
-    "src/spatial/ngffTransform.ts:high impact",
-    "src/gpu/graph/dwt.ts:untested risk",
-    "src/spatial/sublevelsetPersistence.ts:complexity",
-    "src/spatial/gram.ts:complexity",
-    "src/geometry/implicit.ts:complexity",
-    "src/spatial/tcm.ts:complexity",
-    "src/spatial/umapLayout.ts:complexity",
-    "src/spatial/quadratCorrelation.ts:complexity",
+    "src/geometry/placement.ts:high impact",
+    "docs-site/src/lib/dwt.ts:dead code",
+    "src/gpu/spatial/gramModes.ts:complexity",
+    "src/gpu/sim/hspf/hspf.gpu.test.ts:untested risk",
+    "playground/src/selection/useMapTools.ts:untested risk",
+    "playground/src/selection/useMaskPainting.ts:complexity",
+    "src/gpu/graph/ops/springs/common.ts:high impact",
+    "playground/src/selection/MaskStats.tsx:untested risk",
+    "src/datasource/points.ts:high impact",
+    "playground/src/datasource/umapSource.ts:complexity",
+    "playground/src/cellStatsMain.ts:complexity",
     "src/gpu/spatial/gramMatrix.ts:complexity",
-    "src/spatial/contactNetwork.ts:complexity",
-    "src/datasource/sparseColumns.ts:complexity",
-    "src/spatial/envelope.ts:complexity",
+    "src/spatial/ngffTransform.ts:high impact",
     "playground/src/datasource/spatialDataVolume.ts:untested risk",
+    "src/spatial/pcf.ts:complexity",
+    "playground/src/App.tsx:complexity",
+    "src/gpu/graph/memory.ts:high impact",
+    "playground/src/springs/TissueSim.tsx:complexity",
+    "src/gpu/graph/ops/springs/adhesion.ts:complexity",
+    "docs-site/src/lib/oklabTsl.ts:dead code",
+    "src/gpu/sim/springs/turnover.ts:complexity",
+    "src/spatial/knnDescent.ts:complexity",
+    "playground/src/modes/WandCharts.tsx:untested risk",
+    "src/spatial/domain.ts:complexity",
+    "src/gpu/graph/wand.test.ts:complexity",
+    "src/gpu/graph/ops/springs/traction.ts:complexity",
+    "src/spatial/pcfBootstrap.ts:complexity",
+    "src/gpu/spatial/zonalTiled.ts:complexity",
     "src/gpu/spatial/gramTerrain.ts:complexity",
+    "src/spatial/gram.ts:complexity",
+    "src/gpu/sim/vec3.ts:high impact",
+    "src/spatial/eigenSym.ts:complexity",
+    "src/gpu/graph/warp.ts:high impact",
+    "playground/src/FieldTooltip.tsx:untested risk",
+    "playground/src/cells/CellModes.tsx:complexity",
+    "playground/src/density3d/Density3D.tsx:complexity",
+    "src/gpu/graph/ops/springs/outward.ts:complexity",
+    "playground/src/subgraphs.ts:circular dependency",
+    "src/gpu/sim/springs/faces.ts:complexity",
+    "src/spatial/zonal.ts:complexity",
+    "src/gpu/graph/ops/springs/springForce.ts:complexity",
+    "src/gpu/graph/ops/springs/pairInterpreter.ts:complexity",
+    "src/spatial/geneModules.ts:complexity",
+    "packages/deck/src/cartoon.ts:complexity",
+    "src/spatial/persistence.ts:high impact",
+    "src/spatial/anchorScreen.ts:complexity",
+    "src/spatial/umapLayout.ts:complexity",
+    "src/gpu/sim/springs/step.ts:high impact",
+    "src/spatial/tcm.ts:complexity",
+    "src/gpu/sim/springs/scenarios.ts:complexity",
+    "playground/src/wand/boundaryStrength.ts:high impact",
+    "src/gpu/graph/dwt.ts:untested risk",
+    "playground/src/modes/ScreeChart.tsx:untested risk",
+    "src/spatial/pcfEnvelope.ts:complexity",
+    "src/gpu/sim/springs/graph.ts:complexity",
+    "playground/src/modes/HistogramChart.tsx:untested risk",
+    "playground/src/springs/MapEditor.tsx:untested risk",
+    "src/spatial/domainMorphology.ts:complexity",
+    "src/spatial/sublevelsetPersistence.ts:complexity",
+    "src/gpu/spatial/crossPcfEnvelope.ts:complexity",
     "src/spatial/umapGraph.ts:complexity",
-    "scripts/mdv-quadrat-parity.ts:complexity",
+    "playground/src/density3d/useVolumeDensity.ts:untested risk",
+    "src/spatial/bucketGrid.test.ts:untested risk",
+    "src/spatial/regions.test.ts:complexity",
+    "src/gpu/graph/ops/springs/torsionForce.ts:complexity",
+    "src/gpu/sim/springs/readouts.ts:complexity",
+    "src/spatial/envelope.ts:complexity",
+    "src/geometry/implicit.ts:complexity",
+    "src/spatial/quadratCorrelation.ts:complexity",
+    "src/datasource/sparseColumns.ts:complexity",
+    "playground/src/springs/SpringsDemo.tsx:complexity",
+    "playground/src/wand/gradedNecks.ts:complexity",
+    "src/gpu/graph/ops/springs/bondRules.ts:complexity",
+    "src/spatial/contactNetwork.ts:complexity",
+    "playground/src/fold/FoldSynth.tsx:complexity",
+    "src/gpu/sim/springs/lines.ts:complexity",
+    "src/spatial/emeans.ts:complexity",
+    "src/spatial/domain.test.ts:complexity",
     "src/geometry/bsp.ts:complexity",
+    "src/spatial/patchGrid.ts:complexity",
     "src/gpu/spatial/quadratCorrelationGpu.ts:complexity",
-    "scripts/mdv-h5-to-zarr.ts:complexity",
-    "scripts/mdv-pcf-parity.ts:complexity",
-    "src/datasource/annDataIo.ts:complexity",
+    "src/gpu/graph/ops/springs/csynthPairs.ts:complexity",
     "playground/src/SpatialScene.tsx:complexity",
-    "docs-site/src/components/DwtDraw.tsx:complexity"
+    "src/datasource/annDataIo.ts:complexity",
+    "docs-site/src/components/DwtDraw.tsx:complexity",
+    "src/gpu/sim/springs/springs.test.ts:complexity"
   ]
 }
