@@ -1,5 +1,12 @@
 # @intraspatial/deck
 
+## 0.2.2
+
+### Patch Changes
+
+- Updated dependencies [743f789]
+  - intraspatial@0.6.0
+
 ## 0.2.1
 
 ### Patch Changes
