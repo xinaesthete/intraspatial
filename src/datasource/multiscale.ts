@@ -44,26 +44,27 @@ export function levelToLevel0(ms: Multiscale, level: number): LevelTransform {
   return { scale: [d0[0] / dL[0], d0[1] / dL[1], d0[2] / dL[2]], translation: [0, 0, 0] };
 }
 
-/** The chunk's box in **level-0 array units**: its level-L voxel span (clamped to the level),
- *  through the level's declared transform when it has one (`levelToLevel0`). A level that declares
- *  nothing is placed by its *fractional* coverage of the level scaled to the full extent, so every
- *  such level maps to the same box and cross-level tiles align exactly (rather than a level-L chunk
- *  being placed at `2^L·chunkShape`, which drifts from the real data when the pyramid isn't exactly
- *  halving). Returns `[min, max]`. */
+/** The chunk's box in **level-0 array units**, from the chunk's *fractional* coverage of its level
+ *  scaled to the full extent — so every level maps to the same world box and cross-level tiles align
+ *  exactly (rather than a level-L chunk being placed at `2^L·chunkShape`, which drifts from the real
+ *  data when the pyramid isn't exactly halving). Returns `[min, max]`.
+ *
+ *  Deliberately NOT the declared `levelToLevel0`: `select` culls a coarse chunk before visiting its
+ *  children, which needs every coarse box to enclose its children's, and a declared translation (or
+ *  a scale other than the ratio) breaks that. Rendering by the declared placement needs a traversal
+ *  that does not rely on nesting. */
 export function chunkArrayBox(ms: Multiscale, id: { level: number; x: number; y: number; z: number }): [Vec3, Vec3] {
   const [cx, cy, cz] = ms.chunkShape;
-  const d0 = ms.voxelDims0;
-  const dL = levelVoxelDims(ms, id.level);
-  const declared = id.level === 0 ? undefined : ms.levelTransforms?.[id.level];
-  // level-voxel coordinate → level-0 units on axis a (the undeclared form kept as it always was).
-  const at = (v: number, a: 0 | 1 | 2): number => (declared ? v * declared.scale[a] + declared.translation[a] : (v / dL[a]) * d0[a]);
-  const edge = (i: number, cw: number, a: 0 | 1 | 2): [number, number] => [
-    at(Math.min(i * cw, dL[a]), a),
-    at(Math.min((i + 1) * cw, dL[a]), a),
+  const [d0x, d0y, d0z] = ms.voxelDims0;
+  const [dLx, dLy, dLz] = levelVoxelDims(ms, id.level);
+  // level-voxel span of this chunk (clamped to the level) → fraction of the level → level-0 units.
+  const edge = (i: number, cw: number, dL: number, d0: number): [number, number] => [
+    (Math.min(i * cw, dL) / dL) * d0,
+    (Math.min((i + 1) * cw, dL) / dL) * d0,
   ];
-  const [lox, hix] = edge(id.x, cx, 0);
-  const [loy, hiy] = edge(id.y, cy, 1);
-  const [loz, hiz] = edge(id.z, cz, 2);
+  const [lox, hix] = edge(id.x, cx, dLx, d0x);
+  const [loy, hiy] = edge(id.y, cy, dLy, d0y);
+  const [loz, hiz] = edge(id.z, cz, dLz, d0z);
   return [
     [lox, loy, loz],
     [hix, hiy, hiz],

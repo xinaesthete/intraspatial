@@ -28,7 +28,8 @@ export interface Multiscale {
   /** Each level's DECLARED placement in level-0 array space (index = level), from the store's
    *  multiscales metadata (`levelTransformsFromNgff`). `undefined`, or absent, for a level that
    *  declares nothing: it is placed by the ratio of its dims to level 0's. Read through
-   *  `levelToLevel0`, which also fixes level 0 at the identity. */
+   *  `levelToLevel0`, which also fixes level 0 at the identity. Tiled zonal statistics place
+   *  polygons by it; `chunkArrayBox` (tile selection and rendering) does not yet. */
   readonly levelTransforms?: readonly (LevelTransform | undefined)[];
   /** Resolved placements of level-0 array space (voxel units) into world (ADR-0015 §3, ADR-0018).
    *  **One `global` placement this pass** (ADR-0015 §3 scope); the array is the forward-compat seam

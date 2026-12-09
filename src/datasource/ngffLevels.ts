@@ -56,8 +56,8 @@ function datasetTransform(dataset: unknown, n: number): [number[], number[]] | u
 /**
  * `Multiscale.levelTransforms` from OME-NGFF multiscales metadata (see the header): level 0 is the
  * identity, and a level whose dataset declares nothing usable is `undefined`, so `levelToLevel0`
- * places it by the dimension ratio. `undefined` when there are no datasets, or level 0's scale is
- * not positive. Axes come from `axes` by name (`x`, `y`, `z`); without them the last two are taken
+ * places it by the dimension ratio. `undefined` (every level by the ratio) when there are no
+ * datasets, or level 0's own transform cannot be read or has a scale that is not positive. Axes come from `axes` by name (`x`, `y`, `z`); without them the last two are taken
  * as y, x, and z is left unscaled.
  */
 export function levelTransformsFromNgff(meta: unknown): (LevelTransform | undefined)[] | undefined {
@@ -79,9 +79,11 @@ export function levelTransformsFromNgff(meta: unknown): (LevelTransform | undefi
   if (axes[0]! < 0 || axes[1]! < 0) return undefined;
   const placed = datasets.map((d) => datasetTransform(d, n));
   const pick = (v: readonly number[], a: number, none: number) => (a >= 0 ? v[a]! : none);
+  // Every level is placed relative to level 0: when its own transform cannot be read, no level can be.
   const base = placed[0];
-  const s0 = axes.map((a) => (base ? pick(base[0], a, 1) : 1));
-  const t0 = axes.map((a) => (base ? pick(base[1], a, 0) : 0));
+  if (!base) return undefined;
+  const s0 = axes.map((a) => pick(base[0], a, 1));
+  const t0 = axes.map((a) => pick(base[1], a, 0));
   if (!s0.every((v) => v > 0)) return undefined;
   return placed.map((xf, level): LevelTransform | undefined => {
     if (level === 0) return { scale: [1, 1, 1], translation: [0, 0, 0] };

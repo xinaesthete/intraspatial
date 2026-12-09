@@ -17,8 +17,8 @@
 // Every source must share the level's grid (voxel dims, chunk shape and placement): registered
 // rasters do. Polygons are in level-0 ARRAY space (x = column, y = row; pixel (i, j) covers
 // [i, i+1) × [j, j+1)), and a level-L pixel is inside when its centre is, mapped to level 0 by the
-// level's transform (`levelToLevel0`, as `chunkArrayBox` maps chunks): the declared scale and
-// translation from the store's multiscales when the level has them, else the ratio of the dims.
+// level's transform (`levelToLevel0`): the declared scale and translation from the store's
+// multiscales when the level has them, else the ratio of the dims.
 import { chunkCounts, chunkVoxelExtent, levelToLevel0, levelVoxelDims } from "#src/datasource/multiscale";
 import type { TileCache } from "#src/datasource/tileCache";
 import { chunkKey } from "#src/datasource/tileCache";

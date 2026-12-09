@@ -77,6 +77,17 @@ describe("levelTransformsFromNgff", () => {
     expect(got[3]).toEqual({ scale: [8, 8, 1], translation: [0, 0, 0] });
     expect(levelTransformsFromNgff({})).toBeUndefined();
   });
+
+  it("is undefined when level 0's own transform cannot be read, so every level keeps the ratio", () => {
+    const coarse = { coordinateTransformations: [scale(1, 2, 2), translation(0, 1, 1)] };
+    for (const level0 of [
+      {},
+      { coordinateTransformations: [{ type: "scale", path: "s.json" }] },
+      { coordinateTransformations: [scale(1, 0, 1)] },
+    ]) {
+      expect(levelTransformsFromNgff({ multiscales: [{ axes, datasets: [level0, coarse] }] })).toBeUndefined();
+    }
+  });
 });
 
 describe("levelToLevel0 and chunkArrayBox", () => {
@@ -91,23 +102,22 @@ describe("levelToLevel0 and chunkArrayBox", () => {
     ]);
   });
 
-  it("a declared level is placed by its scale and translation; level 0 is always the identity", () => {
+  it("levelToLevel0 gives a declared level's scale and translation; level 0 is always the identity", () => {
     const declared = { scale: [2, 2, 1] as const, translation: [1, 0.5, 0] as const };
     const ms = pyramid([{ scale: [3, 3, 3], translation: [7, 7, 7] }, declared, undefined]);
     expect(levelToLevel0(ms, 0)).toEqual({ scale: [1, 1, 1], translation: [0, 0, 0] });
-    expect(chunkArrayBox(ms, { level: 0, x: 4, y: 0, z: 0 })).toEqual([
-      [8, 0, 0],
-      [9, 2, 1],
-    ]);
     expect(levelToLevel0(ms, 1)).toBe(declared);
-    expect(chunkArrayBox(ms, { level: 1, x: 1, y: 0, z: 0 })).toEqual([
-      [5, 0.5, 0],
-      [9, 4.5, 1],
-    ]);
-    // level 2 declares nothing: the ratio
-    expect(chunkArrayBox(ms, { level: 2, x: 0, y: 0, z: 0 })).toEqual([
-      [0, 0, 0],
-      [9, 9, 1],
-    ]);
+    expect(levelToLevel0(ms, 2)).toEqual({ scale: [4.5, 4.5, 1], translation: [0, 0, 0] });
+  });
+
+  it("chunkArrayBox ignores declared transforms: select needs coarse boxes that enclose their children", () => {
+    const ms = pyramid([undefined, { scale: [2, 2, 1], translation: [1.5, 1.5, 0] }, undefined]);
+    for (const id of [
+      { level: 0, x: 4, y: 0, z: 0 },
+      { level: 1, x: 1, y: 0, z: 0 },
+      { level: 2, x: 0, y: 0, z: 0 },
+    ]) {
+      expect(chunkArrayBox(ms, id)).toEqual(chunkArrayBox(pyramid(), id));
+    }
   });
 });
