@@ -43,7 +43,7 @@ interface Props {
 }
 
 /** What an orthographic view shows, in its world frame: `2^zoom` screen pixels per world unit. */
-export function visibleRect(vs: ViewState, width: number, height: number): Rect {
+function visibleRect(vs: ViewState, width: number, height: number): Rect {
   const scale = 2 ** vs.zoom;
   const [x, y] = vs.target;
   const hw = width / 2 / scale;

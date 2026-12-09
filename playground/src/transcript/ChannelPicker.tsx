@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import type { PointsFeature } from "../datasource/pointsTileLoader";
 import { isControl, NEGATIVE_CONTROLS, type Selection, STARTER_SETS, setMembers } from "./channelModel";
 
-export const MAX_CHANNELS = 32;
+const MAX_CHANNELS = 32;
 
 interface Props {
   readonly features: readonly PointsFeature[];

@@ -39,6 +39,7 @@
     "playground/src/grouping.ts:isOutputNode",
     "playground/src/grouping.ts:isInterfaceNode",
     "playground/src/portKinds.ts:KIND_COLOR",
+    "playground/src/springs/draw.ts:drawBall",
     "playground/src/subgraphs.ts:DEF_SCOPE_PREFIX"
   ],
   "unused_types": [

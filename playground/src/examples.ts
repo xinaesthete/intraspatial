@@ -233,7 +233,7 @@ export function waveletDenoiseExample(): Example {
 // `filterOps.ts` for the derivation. Drag `softness` up on either mask node to watch the
 // selection stop being crisp — `Mask: count` then separates from total weight, which is the
 // readout that tells you a mask has gone soft.
-export function tableFilterExample(): Example {
+function tableFilterExample(): Example {
   const nodes: Node[] = [
     node("tbl", "cellTable", 20, 240),
     // The marker column runs 0..~108, peaking inside cluster 0, so [45, ∞) selects roughly
@@ -268,7 +268,7 @@ export function tableFilterExample(): Example {
 //
 // The bounds are PARAMS, not measured: `inferShapes` sizes `start` at graph-build time, before
 // any value exists. Points outside them clamp into the edge cells.
-export function gridIndexExample(): Example {
+function gridIndexExample(): Example {
   const nodes: Node[] = [
     node("pts", "blobPoints", 20, 200, { perCluster: 60, clusters: 3, spread: 1.4 }),
     node("idx", "gridIndex", 250, 120, { cell: 1.5, minX: -2, minY: -2, maxX: 18, maxY: 18 }),

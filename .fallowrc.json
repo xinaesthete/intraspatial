@@ -7,8 +7,8 @@
   // Seeding all of src as entries says exactly that; the vitest/vite/astro plugins add the
   // tests, playground pages and docs-site on their own. `scripts/` are CLI entry points.
   "entry": ["src/**/*.ts", "!src/**/*.test.ts", "scripts/*.ts", "scripts/*.mjs", "vite.lib.config.ts"],
-  // The root package is consumed outside this graph (it is the published library).
-  "publicPackages": ["intraspatial"],
+  // The root package and `@intraspatial/deck` are consumed outside this graph (both are published).
+  "publicPackages": ["intraspatial", "@intraspatial/deck"],
   "workspaces": { "patterns": ["playground", "docs-site"] },
 
   // Standalone HTML explainers/proposals embed ad-hoc JS/CSS; biome already refuses to parse
@@ -26,6 +26,13 @@
     // deck calls a view controller's `setProps` on every render.
     { "extends": "OrbitController", "members": ["setProps"] }
   ],
+
+  // Declared on purpose but not imported as code: the playground's vite config lists the luma.gl
+  // packages in its dedupe set (one copy each), and the root `openjph-wasm` is for
+  // `scripts/bench-tile-assembly.ts` (the playground declares its own).
+  "ignoreDependencies": ["@luma.gl/constants", "@luma.gl/webgl", "openjph-wasm"],
+  // Vite aliases `webgpu` to this stub, so its exports are used by name from node_modules imports.
+  "ignoreExports": [{ "file": "playground/src/webgpu-stub.ts", "exports": ["*"] }],
 
   "duplicates": { "minOccurrences": 3 },
   // Complexity/CRAP skip `scripts/`: one-off CLI tooling with no test coverage, so fallow's CRAP
