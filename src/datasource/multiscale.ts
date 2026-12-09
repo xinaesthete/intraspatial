@@ -3,7 +3,7 @@
 // voxel size that the Nyquist selection compares against the projected pixel pitch.
 
 import { type Aabb, length, type Vec3, worldAabbOfArrayBox } from "./math";
-import { bytesPerSample, type Multiscale, worldFromArrayOf } from "./types";
+import { bytesPerSample, type LevelTransform, type Multiscale, worldFromArrayOf } from "./types";
 
 const ceilDiv = (a: number, b: number): number => Math.ceil(a / b);
 
@@ -30,10 +30,29 @@ export function chunkVoxelExtent(ms: Multiscale, id: { level: number; x: number;
   return [e(v[0], c[0], id.x), e(v[1], c[1], id.y), e(v[2], c[2], id.z)];
 }
 
+const IDENTITY_LEVEL: LevelTransform = { scale: [1, 1, 1], translation: [0, 0, 0] };
+
+/** Level-L array → level-0 array: the level's declared transform (`ms.levelTransforms`) when it
+ *  has one, else the ratio of level 0's dims to level L's with no translation (a store that
+ *  declares nothing). Level 0 is always the identity. */
+export function levelToLevel0(ms: Multiscale, level: number): LevelTransform {
+  if (level === 0) return IDENTITY_LEVEL;
+  const declared = ms.levelTransforms?.[level];
+  if (declared) return declared;
+  const d0 = ms.voxelDims0;
+  const dL = levelVoxelDims(ms, level);
+  return { scale: [d0[0] / dL[0], d0[1] / dL[1], d0[2] / dL[2]], translation: [0, 0, 0] };
+}
+
 /** The chunk's box in **level-0 array units**, from the chunk's *fractional* coverage of its level
  *  scaled to the full extent — so every level maps to the same world box and cross-level tiles align
  *  exactly (rather than a level-L chunk being placed at `2^L·chunkShape`, which drifts from the real
- *  data when the pyramid isn't exactly halving). Returns `[min, max]`. */
+ *  data when the pyramid isn't exactly halving). Returns `[min, max]`.
+ *
+ *  Deliberately NOT the declared `levelToLevel0`: `select` culls a coarse chunk before visiting its
+ *  children, which needs every coarse box to enclose its children's, and a declared translation (or
+ *  a scale other than the ratio) breaks that. Rendering by the declared placement needs a traversal
+ *  that does not rely on nesting. */
 export function chunkArrayBox(ms: Multiscale, id: { level: number; x: number; y: number; z: number }): [Vec3, Vec3] {
   const [cx, cy, cz] = ms.chunkShape;
   const [d0x, d0y, d0z] = ms.voxelDims0;

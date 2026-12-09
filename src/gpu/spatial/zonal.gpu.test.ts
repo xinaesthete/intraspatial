@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { chunkVoxelExtent } from "#src/datasource/multiscale";
 import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
-import type { ChunkId, Loader, Tile } from "#src/datasource/types";
+import type { ChunkId, LevelTransform, Loader, Multiscale, Tile } from "#src/datasource/types";
 import { getDevice, readBackBytes } from "#src/gpu/device";
 import { domainContains, type PolygonDomain, polygonDomain } from "#src/spatial/domain";
 import {
@@ -18,7 +18,7 @@ import {
 } from "#src/spatial/zonal";
 import { denseRasterPlane, residentRasterPlane } from "./histogram";
 import { type ZonalTile, ZonalAccumulator, rasterisePolygonsResident, zonalHistogramGpu } from "./zonal";
-import { zonalStatsTiled } from "./zonalTiled";
+import { type TiledRaster, zonalStatsTiled } from "./zonalTiled";
 
 // GPU vs the f64 golden (`zonalHistogramCpu`): counts, CDF, totals and edges EXACTLY, moments to
 // f32 accumulation. Small images and one aggregated `expect` per comparison: per-element expects
@@ -347,6 +347,85 @@ describe("zonal GPU", () => {
     const counts = new Uint32Array(polys.length * 64);
     per.forEach((h, k) => counts.set(h.counts, k * 64));
     expect(mismatch(pres.histogram.counts, counts)).toBeUndefined();
+  });
+
+  it("tiled driver places a coarse level by its declared transform: scale ≠ dims ratio, a translation, and nothing declared", async () => {
+    // Level 0 is 9 × 9 (odd), level 1 is 4 × 4: the dims ratio is 2.25. Level-1 pixel (i, j) holds
+    // i + 4j, and 16 one-wide bins centred on the integers make each region's row the indicator of
+    // exactly which level-1 pixels it took.
+    const base: Multiscale = {
+      ...axisAlignedMultiscale({ voxelDims0: [9, 9, 1], chunkShape: [2, 2, 1], levelCount: 2 }),
+      levelDims: [
+        [9, 9, 1],
+        [4, 4, 1],
+      ],
+    };
+    const raster = (ms: Multiscale): TiledRaster => ({
+      ms,
+      loader: {
+        async getChunk(id: ChunkId): Promise<Tile> {
+          const [w, h] = chunkVoxelExtent(ms, id);
+          const data = new Float32Array(w * h);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = id.x * 2 + x + 4 * (id.y * 2 + y);
+          return { id, dims: [w, h, 1], element: { kind: "scalar" }, dtype: "f32", data };
+        },
+      },
+    });
+    const rect = (x0: number, x1: number, y0: number, y1: number) =>
+      polygonDomain([
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+      ]);
+    // Edges all fall between pixel centres, whichever placement is used.
+    const polys = [rect(3.2, 7.5, 0.5, 2.7), rect(4.2, 4.8, 4.2, 6.9)];
+    const taken = async (ms: Multiscale, levelTransform?: LevelTransform) => {
+      const res = await zonalStatsTiled(
+        {
+          level: 1,
+          levelTransform,
+          regions: { kind: "polygons", polygons: polys },
+          channels: [{ source: raster(ms), range: [-0.5, 15.5] }],
+          bins: 16,
+          blockChunks: 1,
+        },
+        device,
+      );
+      return polys.map((_, r) => [...res.histogram.counts.subarray(r * 16, r * 16 + 16)].flatMap((c, k) => (c ? [k] : [])));
+    };
+    const scale2 = { scale: [2, 2, 1], translation: [0, 0, 0] } as const;
+    const shifted = { scale: [2, 2, 1], translation: [1.5, 1.5, 0] } as const;
+
+    // Declared scale 2: centres at 1, 3, 5, 7. Polygon 0 takes x = 5, 7 (i = 2, 3) on row 0;
+    // polygon 1 holds no centre.
+    expect(await taken({ ...base, levelTransforms: [undefined, scale2] })).toEqual([[2, 3], []]);
+    // With a translation of 1.5: centres at 2.5, 4.5, 6.5, 8.5. Polygon 0 takes x = 4.5, 6.5 on
+    // row 0; polygon 1 takes (1, 1) and (1, 2), in chunks (0, 0) and (0, 1), which a chunk span
+    // that ignored the translation would skip (4.2 / 4 is in chunk 1 on both axes).
+    expect(await taken({ ...base, levelTransforms: [undefined, shifted] })).toEqual([
+      [1, 2],
+      [5, 9],
+    ]);
+    // Nothing declared: the dims ratio, as before (centres at 1.125, 3.375, 5.625, 7.875).
+    expect(await taken(base)).toEqual([[1, 2], []]);
+    expect(await taken({ ...base, levelTransforms: [undefined, undefined] })).toEqual([[1, 2], []]);
+    // The option overrides what the multiscale declares (or does not).
+    expect(await taken(base, shifted)).toEqual([
+      [1, 2],
+      [5, 9],
+    ]);
+    // Sources placed differently at the level are refused.
+    await expect(
+      zonalStatsTiled(
+        {
+          level: 1,
+          regions: { kind: "polygons", polygons: polys },
+          channels: [{ source: raster(base), support: raster({ ...base, levelTransforms: [undefined, scale2] }) }],
+        },
+        device,
+      ),
+    ).rejects.toThrow(/placement/);
   });
 
   it("tiled driver in blocks: chunk by chunk, 2×2, 3×3 and default blocks with empty chunks, and device-resident tiles with and without COPY_SRC, all agree", async () => {

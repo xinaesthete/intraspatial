@@ -25,6 +25,12 @@ export interface Multiscale {
    *  Used so every level's chunks map to the *same* world extent — cross-level tiles then align
    *  exactly, instead of drifting by the accumulated 2^L-vs-actual error toward the far edge. */
   readonly levelDims?: readonly (readonly [number, number, number])[];
+  /** Each level's DECLARED placement in level-0 array space (index = level), from the store's
+   *  multiscales metadata (`levelTransformsFromNgff`). `undefined`, or absent, for a level that
+   *  declares nothing: it is placed by the ratio of its dims to level 0's. Read through
+   *  `levelToLevel0`, which also fixes level 0 at the identity. Tiled zonal statistics place
+   *  polygons by it; `chunkArrayBox` (tile selection and rendering) does not yet. */
+  readonly levelTransforms?: readonly (LevelTransform | undefined)[];
   /** Resolved placements of level-0 array space (voxel units) into world (ADR-0015 §3, ADR-0018).
    *  **One `global` placement this pass** (ADR-0015 §3 scope); the array is the forward-compat seam
    *  for a field living in several coordinate systems. `placements[0]` is the primary/only one — use
@@ -33,6 +39,13 @@ export interface Multiscale {
   readonly placements: readonly ResolvedPlacement[];
   readonly element: ElementType;
   readonly dtype: Dtype;
+}
+
+/** Level-L array → level-0 array, per axis `[x, y, z]`: the level-L point `p` (pixel (i, j)
+ *  covering [i, i+1) × [j, j+1), as in `worldFromArray`) lands at `scale · p + translation`. */
+export interface LevelTransform {
+  readonly scale: readonly [number, number, number];
+  readonly translation: readonly [number, number, number];
 }
 
 /** The primary (this pass: only) placement's array→world matrix. Most geometry consumers predate
