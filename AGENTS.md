@@ -2,7 +2,7 @@
 
 A small map. Follow the links for detail; don't duplicate it here.
 
-- **Priorities & conventions:** [`CLAUDE.md`](CLAUDE.md) (incl. runtime: Node + pnpm + vitest)
+- **Runtime, toolchain and CI gates:** [`CLAUDE.md`](CLAUDE.md) (Node + pnpm + vitest)
 - **Datasource/rendering vocabulary:** [`CONTEXT.md`](CONTEXT.md)
 - **Design decisions:** [`docs/decisions/`](docs/decisions/)
 

@@ -1,122 +1,26 @@
----
-description: Use Bun instead of Node.js, npm, pnpm, or vite.
-globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
-alwaysApply: false
----
+# CLAUDE.md
 
-> **RUNTIME OVERRIDE (2026-06-27):** This project runs on **Node + pnpm + vitest**, NOT Bun.
-> WebGPU (via the Dawn `webgpu` binding) **segfaults under Bun** on the compute path, so we
-> matched the sibling `psychogeo` toolchain. Use `pnpm install` / `pnpm test`, not `bun`.
-> See `docs/decisions/0002-runtime-node-not-bun.md`. The Bun guidance below is retained for
-> reference only and does not apply to runtime/test commands here.
->
-> **Toolchain (2026-10-26):** Vite+ (`vite-plus`, the `vp` CLI) supplies Vite, Vitest, Oxlint and
-> Oxfmt; all are configured in the root `vite.config.ts`. Before finishing a change, run `pnpm check`
-> (format + lint), `pnpm lint:types`, `pnpm typecheck` and `pnpm test`, the same gates
-> `.github/workflows/ci.yml` runs. Import test APIs from `vite-plus/test`, not `vitest`.
+Read [`AGENTS.md`](AGENTS.md) first for priorities and links.
 
-Default to using Bun instead of Node.js.
+## Runtime and toolchain
 
-- Use `bun <file>` instead of `node <file>` or `ts-node <file>`
-- Use `bun test` instead of `jest` or `vitest`
-- Use `bun build <file.html|file.ts|file.css>` instead of `webpack` or `esbuild`
-- Use `bun install` instead of `npm install` or `yarn install` or `pnpm install`
-- Use `bun run <script>` instead of `npm run <script>` or `yarn run <script>` or `pnpm run <script>`
-- Bun automatically loads .env, so don't use dotenv.
+This project runs on **Node + pnpm + vitest**, not Bun: WebGPU (via the Dawn `webgpu` binding)
+segfaults under Bun on the compute path. See
+[ADR-0002](docs/decisions/0002-runtime-node-not-bun.md). Use `pnpm install` / `pnpm test`.
 
-## APIs
+Vite+ (`vite-plus`, the `vp` CLI) supplies Vite, Vitest, Oxlint and Oxfmt. Import test APIs from
+`vite-plus/test`, not `vitest`. Configuration lives in three places: `vite.config.ts` (lint, format,
+CPU tests), `vitest.gpu.config.ts` (the GPU suite) and `vite.lib.config.ts` (the library build).
 
-- `Bun.serve()` supports WebSockets, HTTPS, and routes. Don't use `express`.
-- `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
-- `Bun.redis` for Redis. Don't use `ioredis`.
-- `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- `WebSocket` is built-in. Don't use `ws`.
-- Prefer `Bun.file` over `node:fs`'s readFile/writeFile
-- Bun.$`ls` instead of execa.
+Before finishing a change, run the gates `.github/workflows/ci.yml` runs:
 
-## Testing
+- `pnpm check` (format + lint)
+- `pnpm lint:types`
+- `pnpm typecheck`
+- `pnpm test` (CPU and GPU suites)
 
-Use `bun test` to run tests.
+For code or packaging changes, CI also runs:
 
-```ts#index.test.ts
-import { test, expect } from "bun:test";
-
-test("hello world", () => {
-  expect(1).toBe(1);
-});
-```
-
-## Frontend
-
-Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.
-
-Server:
-
-```ts#index.ts
-import index from "./index.html"
-
-Bun.serve({
-  routes: {
-    "/": index,
-    "/api/users/:id": {
-      GET: (req) => {
-        return new Response(JSON.stringify({ id: req.params.id }));
-      },
-    },
-  },
-  // optional websocket support
-  websocket: {
-    open: (ws) => {
-      ws.send("Hello, world!");
-    },
-    message: (ws, message) => {
-      ws.send(message);
-    },
-    close: (ws) => {
-      // handle close
-    }
-  },
-  development: {
-    hmr: true,
-    console: true,
-  }
-})
-```
-
-HTML files can import .tsx, .jsx or .js files directly and Bun's bundler will transpile & bundle automatically. `<link>` tags can point to stylesheets and Bun's CSS bundler will bundle.
-
-```html#index.html
-<html>
-  <body>
-    <h1>Hello, world!</h1>
-    <script type="module" src="./frontend.tsx"></script>
-  </body>
-</html>
-```
-
-With the following `frontend.tsx`:
-
-```tsx#frontend.tsx
-import React from "react";
-
-// import .css files directly and it works
-import './index.css';
-
-import { createRoot } from "react-dom/client";
-
-const root = createRoot(document.body);
-
-export default function Frontend() {
-  return <h1>Hello, world!</h1>;
-}
-
-root.render(<Frontend />);
-```
-
-Then, run index.ts
-
-```sh
-bun --hot ./index.ts
-```
-
-For more information, read the Bun API docs in `node_modules/bun-types/docs/**.md`.
+- `pnpm build:lib`, `pnpm --filter @intraspatial/deck build` and `pnpm check:publish`
+- `pnpm lint:fallow`, which fails on dead code the change introduces. CI compares against the PR
+  base; locally the script compares against `main`.
