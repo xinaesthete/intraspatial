@@ -1,10 +1,11 @@
 # 3D density
 
-**Status:** design note, not started. Builds on the [positions registry](positions-registry.md),
-which already carries `z` and `extent3`.
+**Status:** design note. 3D density is already **rendered** in a prototype (PR #63, below); what is
+not started is the reusable layer. Builds on the [positions registry](positions-registry.md), which
+already carries `z` and `extent3`.
 
-**Decision (proposed).** A 3D density is a **separate layer**, not a mode of `DensityLayer`. The
-registry needs no change for it.
+**Decision (proposed).** Promote the prototype into a **separate layer**, not a mode of
+`DensityLayer`. The registry needs no change for it.
 
 **Why now:** we expect more work with genuinely 3D data, so the registry and the splats are being
 shaped for it from the start rather than retrofitted. Xenium is not the main use case: a single
@@ -21,12 +22,15 @@ The two layers share the points and differ in everything after them:
 | Drawn as | fill, edge, contour lines | a surface at a level (`IsoSurfaceLayer` ray-marches one) |
 | Plan | visible rectangle + margin (`fieldPlan`) | the view frustum ∩ the data's support; needs a new plan |
 
-## Already built
+## Already built (PR #63)
 
 | Piece | What it gives |
 |---|---|
+| `playground/density3d.html` (`density3d/Density3D.tsx`) | the prototype: per-gene density surfaces over a window of transcripts, up to 3 genes at once, with z stretch, relative or absolute levels, and the last surfaces kept on screen while new fields compute |
+| `density3d/useVolumeDensity.ts` | the page's hooks: one position buffer for every field, a weight buffer per gene, fitting the box, `splatVolume` per field. This is the core of the layer to come |
+| `fold/useMetaballs.ts` | the same splat **every frame**, straight from a simulation's position buffer (metaballs) |
 | `splatVolume` | the field on the GPU, direct or via a 3D grid index; already takes a separate `weights` buffer |
-| `IsoSurfaceLayer` | draws one level of that field |
+| `IsoSurfaceLayer` | draws one level of that field, with depth written |
 | `slabLevel` | the field value inside a slab at a given areal density: how a 2D level carries over to a thin section |
 | `fieldMaxResident` | relative levels on any buffer |
 
@@ -34,9 +38,9 @@ The two layers share the points and differ in everything after them:
 
 | Piece | Notes |
 |---|---|
-| Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does |
+| Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does. The page fits one box to the whole window today |
 | `splatVolume` reads `AxisView`s | the same change as the 2D splat: x, y, z by offset and stride, finiteness checked on the bits |
-| The layer | registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
+| The layer | the page's hooks as a layer: registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
 | Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
 
 ## Related 3D work to pick up
