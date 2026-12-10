@@ -150,37 +150,9 @@ lender's entry alive while the borrower uses it.
 
 ## 3D
 
-**Decision (proposed).** A 3D density is a **separate layer**, not a mode of `DensityLayer`. The
-registry is 3D-ready now (`z`, `extent3`), so the 3D layer needs no change to it.
-
-The 2D and 3D layers differ in everything after the points:
-
-| | `DensityLayer` (2D) | 3D density layer |
-|---|---|---|
-| Field | screen-sized grid, ≤ 4M cells | voxel volume; cost grows with the cube of resolution, so its own memory budget |
-| Kernel | Gaussian, σ; density in weight per area | `splatVolume`'s compact `(1 − d²/R²)²`, R; levels mean something else |
-| Drawn as | fill, edge, contour lines | a surface at a level (`IsoSurfaceLayer` ray-marches one) |
-| Plan | visible rectangle + margin (`fieldPlan`) | the view frustum ∩ the data's support; needs a new plan |
-
-**Already built:** `splatVolume` (gathers the field on the GPU, direct or via a 3D grid index; already
-takes a separate `weights` buffer), `IsoSurfaceLayer` (draws a level from that field), `slabLevel`
-(the field value inside a slab at a given areal density — how a 2D level carries over to a thin
-section), and `fieldMaxResident` (relative levels work on any buffer).
-
-**To build:**
-
-| Piece | Notes |
-|---|---|
-| Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does |
-| `splatVolume` reads `AxisView`s | the same change as the 2D splat: x, y, z by offset and stride, finiteness checked on the bits |
-| The layer | registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
-| Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
-
-**Shared with the 2D layer:** the registry and its extents, weights as their own buffer (typed or
-`GPUBuffer`, with `updateTriggers`), `scale: "relative" | "absolute"`, and the device rules.
-
-**When it matters:** for a single section a 3D density is mostly a slab — the Xenium data measured
-here spans ~28 µm of z. It earns its cost on thick or serially-sectioned tissue.
+The registry is 3D-ready now (`z`, `extent3`, the z layouts above). A 3D density layer, proposed as
+a separate layer rather than a mode of `DensityLayer`, is its own note:
+[`density-3d.md`](density-3d.md).
 
 ## Not covered here
 

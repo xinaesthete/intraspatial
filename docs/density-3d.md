@@ -1,0 +1,44 @@
+# 3D density
+
+**Status:** design note, not started. Builds on the [positions registry](positions-registry.md),
+which already carries `z` and `extent3`.
+
+**Decision (proposed).** A 3D density is a **separate layer**, not a mode of `DensityLayer`. The
+registry needs no change for it.
+
+**Why now:** we expect more work with genuinely 3D data, so the registry and the splats are being
+shaped for it from the start rather than retrofitted.
+
+## 2D vs 3D
+
+The two layers share the points and differ in everything after them:
+
+| | `DensityLayer` (2D) | 3D density layer |
+|---|---|---|
+| Field | screen-sized grid, ≤ 4M cells | voxel volume; cost grows with the cube of resolution, so its own memory budget |
+| Kernel | Gaussian, σ; density in weight per area | `splatVolume`'s compact `(1 − d²/R²)²`, R; levels mean something else |
+| Drawn as | fill, edge, contour lines | a surface at a level (`IsoSurfaceLayer` ray-marches one) |
+| Plan | visible rectangle + margin (`fieldPlan`) | the view frustum ∩ the data's support; needs a new plan |
+
+## Already built
+
+| Piece | What it gives |
+|---|---|
+| `splatVolume` | the field on the GPU, direct or via a 3D grid index; already takes a separate `weights` buffer |
+| `IsoSurfaceLayer` | draws one level of that field |
+| `slabLevel` | the field value inside a slab at a given areal density: how a 2D level carries over to a thin section |
+| `fieldMaxResident` | relative levels on any buffer |
+
+## To build
+
+| Piece | Notes |
+|---|---|
+| Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does |
+| `splatVolume` reads `AxisView`s | the same change as the 2D splat: x, y, z by offset and stride, finiteness checked on the bits |
+| The layer | registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
+| Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
+
+## Shared with the 2D layer
+
+The registry and its extents (`extent3` here), weights as their own buffer (typed or `GPUBuffer`,
+with `updateTriggers`), `scale: "relative" | "absolute"`, and the device rules.
