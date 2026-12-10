@@ -7,7 +7,8 @@ which already carries `z` and `extent3`.
 registry needs no change for it.
 
 **Why now:** we expect more work with genuinely 3D data, so the registry and the splats are being
-shaped for it from the start rather than retrofitted.
+shaped for it from the start rather than retrofitted. Xenium is not the main use case: a single
+section is nearly flat in z.
 
 ## 2D vs 3D
 
