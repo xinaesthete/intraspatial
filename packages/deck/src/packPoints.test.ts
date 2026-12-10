@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { packPoints } from "./packPoints";
+import { maxFiniteWeight, packPoints, packPositions } from "./packPoints";
 
 describe("packPoints", () => {
   it("packs [x, y, w] with weight 1 by default", () => {
@@ -35,5 +35,26 @@ describe("packPoints", () => {
   it("has no bounds when nothing contributes", () => {
     expect(packPoints([1, 2], [1, 2], [0, Number.NaN]).bounds).toBeNull();
     expect(packPoints([], []).bounds).toBeNull();
+  });
+});
+
+describe("packPositions", () => {
+  it("packs [x, y] as given and bounds every placed point, whatever its weight", () => {
+    const { xy, n, bounds } = packPositions([0, Number.NaN, 10, 3], [0, 5, Number.POSITIVE_INFINITY, 4]);
+    expect(n).toBe(4);
+    expect([...xy]).toEqual([0, 0, Number.NaN, 5, 10, Number.POSITIVE_INFINITY, 3, 4]);
+    expect(bounds).toEqual([0, 0, 3, 4]);
+  });
+
+  it("has no bounds when no point is placed", () => {
+    expect(packPositions([Number.NaN], [1]).bounds).toBeNull();
+    expect(packPositions([], []).bounds).toBeNull();
+  });
+});
+
+describe("maxFiniteWeight", () => {
+  it("ignores non-finite weights and looks only at the first n", () => {
+    expect(maxFiniteWeight([0.5, Number.NaN, Number.POSITIVE_INFINITY, 2, 9], 4)).toBe(2);
+    expect(maxFiniteWeight([0, -1], 2)).toBe(0);
   });
 });

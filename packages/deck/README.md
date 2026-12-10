@@ -60,12 +60,35 @@ at 6/√π. In an orthographic view at `zoom`, with a `modelMatrix` that scales 
 so a heatmap threshold or contour spacing converts exactly to `scale: "absolute"` levels. Do the
 conversion once, at the zoom the user set the bandwidth, not on every zoom.
 
+### Filtering by weights
+
+`x` and `y` go up together, once per change; `weights` go up on their own. A filter step that
+changes only `weights` uploads one f32 per point and nothing else: positions are not repacked, and
+the bounds come from `x` and `y`, not from a scan of the weighted rows. A `Float32Array` is uploaded
+as it is; `weights` can also be a `GPUBuffer` the host already holds (on deck's device, which `device`
+names for a check), bound with no upload at all. After writing into the same buffer, bump
+`updateTriggers: { weights }`.
+
+```ts
+new DensityLayer({ id, x, y, weights: filterBuffer, device, updateTriggers: { weights: filterVersion }, bandwidth });
+```
+
+Measured (`pnpm bench:density-weights`, Dawn on an Apple M2 Max, 1024² grid, a quarter of the
+rows weighted 1; medians):
+
+| rows | host work + upload, old (repack `[x, y, w]`) | weights-only upload | splat |
+| ---: | ---: | ---: | ---: |
+| 1M | 7.8 ms | 0.5 ms | 2.5 ms |
+| 10M | 66 ms | 5.9 ms | 18 ms |
+
+A `GPUBuffer` of weights removes the middle column too. The splat still visits every point, but a
+weight-0 point now costs only its vertex, not its footprint.
+
 ### Cost
 
-Points are uploaded once per change of `x`, `y` or `weights`. Each re-splat draws every point, so a
-weight-0 point costs the same as any other. Filtering by weights is simple but not free at tens of
-millions of rows. The grid is reused while the view pans within a margin and re-made about every
-half-octave of zoom.
+The grid is reused while the view pans within a margin and re-made about every half-octave of zoom.
+Because the bounds cover every placed point whatever its weight, a filter that selects a corner of the
+data no longer shrinks the grid to that corner; zoomed out the grid is sized to the screen anyway.
 
 ## TcmLayer
 

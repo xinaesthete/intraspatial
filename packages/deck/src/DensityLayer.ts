@@ -1,7 +1,8 @@
 // A kernel density estimate of a point cloud, drawn as filled, contoured shapes — on WebGPU, with
 // the field computed on the GPU deck draws with and never read back.
 //
-// The pipeline per view: points (uploaded once per data change) → `splatDensityResident` (the
+// The pipeline per view: positions (uploaded once per x/y change) and weights (uploaded alone per
+// weight change, or the host's own GPUBuffer bound as it is) → `splatDensityResident` (the
 // additive-blend KDE, accumulated in f32) into a storage buffer this layer owns → `fieldMaxResident`
 // (for relative levels) → one quad over the field's extent, whose fragment shader turns density
 // into colour, a fill above a level, an edge at that level, and iso-lines at regular intervals.
@@ -27,7 +28,7 @@ import type { ShaderModule } from "@luma.gl/shadertools";
 import { fieldMaxResident } from "intraspatial/gpu/spatial/fieldMax";
 import { splatDensityResident } from "intraspatial/gpu/spatial/splatDensity";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
-import { packPoints } from "./packPoints";
+import { maxFiniteWeight, packPositions } from "./packPoints";
 
 /** An RGB or RGBA colour, components 0–255 (deck's convention). */
 export type Color = readonly [number, number, number] | readonly [number, number, number, number];
@@ -39,11 +40,25 @@ export type DensityLayerProps = {
   y: ArrayLike<number>;
   /** Per-point weight (default 1). A weight of 0 leaves a point out — how a filter or a category
    *  selects its points without the host copying them. A non-finite weight counts as 0, and a point
-   *  with a non-finite coordinate is left out (see `packPoints`). */
-  weights?: ArrayLike<number> | null;
+   *  with a non-finite coordinate is left out (checked on the GPU).
+   *
+   *  Weights live in a buffer of their own, so changing only them (a filter step) uploads only them:
+   *  x and y are not repacked, and no bounds are recomputed. A `Float32Array` is uploaded as it is;
+   *  another array is converted first. A `GPUBuffer` (≥ one f32 per point, with STORAGE usage, on
+   *  deck's device — see `device`) is bound as it is, with no upload at all; after writing into the
+   *  same buffer, tell the layer with `updateTriggers: { weights: <anything new> }`. */
+  weights?: ArrayLike<number> | GPUBuffer | null;
+  /** The device a `GPUBuffer` `weights` lives on. The layer draws with deck's device, so this must be
+   *  that one; given, the layer checks it and reports a mismatch rather than failing on the GPU. */
+  device?: GPUDevice | null;
+  /** The largest weight, needed only by the fallback splat on a device without `float32-blendable`
+   *  (its fixed-point scale; larger weights are clamped). Default: found from array weights; 1 for a
+   *  `GPUBuffer`. */
+  maxWeight?: number | null;
   /** Gaussian σ, in the same units as `x` and `y`. */
   bandwidth: number;
-  /** The points' bounds, when the host already knows them (they are computed otherwise). */
+  /** The points' bounds, when the host already knows them. Otherwise they are computed from x and y
+   *  (every point with finite coordinates, whatever its weight) when those change. */
   bounds?: Bounds | null;
   /** `"relative"`: levels are fractions of the field's maximum. `"absolute"`: levels are densities
    *  (weight per unit area). */
@@ -86,6 +101,8 @@ const defaultProps: DefaultProps<DensityLayerProps> = {
   x: { type: "object", value: [], compare: false },
   y: { type: "object", value: [], compare: false },
   weights: { type: "object", value: null, compare: false },
+  device: { type: "object", value: null, compare: false },
+  maxWeight: { type: "object", value: null },
   bandwidth: { type: "number", value: 1 },
   bounds: { type: "object", value: null, compare: true },
   scale: "relative",
@@ -290,9 +307,13 @@ fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
 type State = {
   model?: Model;
   device?: GPUDevice;
-  /** [x, y, w] per point. */
+  /** [x, y] per point. */
   points?: GPUBuffer;
   pointCount: number;
+  /** The weights this layer uploaded, one f32 per point; kept across weight changes and grown. */
+  ownWeights?: GPUBuffer;
+  /** What the splat reads weights from: `ownWeights`, the host's own GPUBuffer, or nothing (all 1). */
+  weights?: GPUBuffer;
   dataBounds: Bounds | null;
   field?: GPUBuffer;
   fieldWrap?: Buffer;
@@ -316,7 +337,7 @@ type State = {
   shownVersion: number;
   /** The σ the shown field was splatted with — see `splatSigma`. */
   shownSigma: number;
-  /** The largest point weight — the compute splat's fixed-point scale (see `packPoints`). */
+  /** The largest point weight — the compute splat's fixed-point scale (see `maxWeight`). */
   maxWeight: number;
   /** Configured and initialised: GPU work may run. False after a configuration error, and the
    *  layer then draws nothing (having said why, once). */
@@ -391,11 +412,20 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     return Boolean(changeFlags.somethingChanged);
   }
 
-  override updateState({ props, oldProps }: UpdateParameters<this>): void {
+  override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const s = this.state;
     if (!s.ready) return;
-    if (props.x !== oldProps.x || props.y !== oldProps.y || props.weights !== oldProps.weights || props.bounds !== oldProps.bounds) {
-      this.uploadPoints();
+    const positionsChanged = props.x !== oldProps.x || props.y !== oldProps.y || props.bounds !== oldProps.bounds;
+    const triggers = changeFlags.updateTriggersChanged;
+    const weightsChanged =
+      props.weights !== oldProps.weights ||
+      props.maxWeight !== oldProps.maxWeight ||
+      props.device !== oldProps.device ||
+      (triggers !== false && (triggers.all || triggers.weights));
+    if (positionsChanged) this.uploadPositions();
+    // After the positions: the point count sizes the weights.
+    if (positionsChanged || weightsChanged) {
+      if (!this.uploadWeights()) return;
       s.version++;
     }
     if (
@@ -420,34 +450,73 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     s.ramp?.destroy(); // only the draw reads it
     // A splat in flight still holds these (its submits follow awaits): retire them, and `refresh`
     // frees them when it settles. Destroying them here fails those submits.
-    for (const b of [s.field, s.max, s.points]) if (b) s.retired.push(b);
+    for (const b of [s.field, s.max, s.points, s.ownWeights]) if (b) s.retired.push(b);
     if (!s.busy) for (const b of s.retired.splice(0)) b.destroy();
     s.model?.destroy();
     super.finalizeState(context);
   }
 
-  private uploadPoints(): void {
+  private uploadPositions(): void {
     const s = this.state;
-    const { x, y, weights, bounds } = this.props;
-    // Sanitised here: a NaN weight or coordinate would otherwise poison its whole kernel footprint.
-    const { xyw, n, bounds: dataBounds, maxWeight } = packPoints(x, y, weights);
-    s.maxWeight = maxWeight;
-    if (!s.points || s.points.size < xyw.byteLength) {
-      // A splat in flight may not have submitted yet (its first pipeline compile is async), and it
-      // holds this buffer: destroying it now would fail that submit. Retire it until the splat ends.
-      if (s.points) {
-        if (s.busy) s.retired.push(s.points);
-        else s.points.destroy();
-      }
-      s.points = s.device!.createBuffer({
-        label: this.label("points"),
-        size: xyw.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-    }
-    s.device!.queue.writeBuffer(s.points, 0, xyw.buffer, xyw.byteOffset, xyw.byteLength);
+    const { x, y, bounds } = this.props;
+    const { xy, n, bounds: dataBounds } = packPositions(x, y);
+    s.points = this.grow(s.points, xy.byteLength, "points");
+    s.device!.queue.writeBuffer(s.points, 0, xy.buffer, xy.byteOffset, xy.byteLength);
     s.pointCount = n;
     s.dataBounds = bounds ?? dataBounds;
+  }
+
+  /** Point the splat at this layer's weights. False (having said why) when they cannot be used. */
+  private uploadWeights(): boolean {
+    const s = this.state;
+    const { weights, device, maxWeight } = this.props;
+    const n = s.pointCount;
+    const blendable = s.device!.features.has("float32-blendable");
+    if (weights == null) {
+      s.weights = undefined;
+      s.maxWeight = 1;
+      return true;
+    }
+    if (isGpuBuffer(weights)) {
+      if (device && device !== s.device) {
+        s.weights = undefined;
+        s.shown = null;
+        this.fail("DensityLayer: `device` is not the device deck renders with, so `weights` cannot be read");
+        return false;
+      }
+      if (weights.size < n * 4) {
+        s.weights = undefined;
+        s.shown = null;
+        this.fail(`DensityLayer: the weights buffer holds ${weights.size} bytes; ${n} points need ${n * 4}`);
+        return false;
+      }
+      s.weights = weights;
+      s.maxWeight = maxWeight ?? 1;
+      return true;
+    }
+    // A Float32Array covering every point goes up as it is; anything else is converted (zero-filled
+    // past its end, so a short array leaves the rest out rather than reading stale weights).
+    const f32 = weights instanceof Float32Array && weights.length >= n ? weights : toFloat32(weights, n);
+    const bytes = Math.max(1, n) * 4;
+    s.ownWeights = this.grow(s.ownWeights, bytes, "weights");
+    if (n > 0) s.device!.queue.writeBuffer(s.ownWeights, 0, f32.buffer, f32.byteOffset, n * 4);
+    s.weights = s.ownWeights;
+    // Only the fallback splat needs the maximum: no scan where blending does the work.
+    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n) || 1);
+    return true;
+  }
+
+  /** `buffer` if it holds `bytes`, otherwise a new one in its place. */
+  private grow(buffer: GPUBuffer | undefined, bytes: number, resource: string): GPUBuffer {
+    const s = this.state;
+    if (buffer && buffer.size >= bytes) return buffer;
+    // A splat in flight may not have submitted yet (its first pipeline compile is async), and it
+    // holds this buffer: destroying it now would fail that submit. Retire it until the splat ends.
+    if (buffer) {
+      if (s.busy) s.retired.push(buffer);
+      else buffer.destroy();
+    }
+    return s.device!.createBuffer({ label: this.label(resource), size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   }
 
   private uploadRamp(): void {
@@ -561,7 +630,8 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       sigma: splatSigma(this.props.bandwidth, plan.cell),
       radiusSigma: RADIUS_SIGMA,
       bbox: plan.bbox,
-      stride: 3,
+      stride: 2,
+      weights: s.weights,
       device: s.device,
       maxWeight: s.maxWeight,
     });
@@ -618,6 +688,19 @@ export class DensityLayer extends Layer<DensityLayerProps> {
  */
 function splatSigma(sigma: number, cell: number): number {
   return cell < sigma ? Math.sqrt(sigma * sigma - (cell * cell) / 3) : sigma;
+}
+
+/** A GPUBuffer, told apart from an array without touching a global a host without WebGPU lacks. */
+function isGpuBuffer(w: ArrayLike<number> | GPUBuffer): w is GPUBuffer {
+  return typeof GPUBuffer !== "undefined" && w instanceof GPUBuffer;
+}
+
+/** `n` weights as f32, 0 past the end of `w`. */
+function toFloat32(w: ArrayLike<number>, n: number): Float32Array {
+  const out = new Float32Array(n);
+  const m = Math.min(n, w.length);
+  for (let i = 0; i < m; i++) out[i] = w[i]!;
+  return out;
 }
 
 /** World → layer units, inverting the 2-D affine part of a column-major 4×4 model matrix. */

@@ -39,9 +39,16 @@ struct Uni {
   // the two former pad slots keeps the uniform layout byte-identical.
   stride: f32,
   defaultWeight: f32,
+  // 1: weights come from \`wts\` (one per point), not from \`pts\` — so a caller can change the
+  // weights without touching the positions.
+  separateWeights: f32,
+  pad0: f32, pad1: f32, pad2: f32,
 };
 @group(0) @binding(0) var<uniform> U: Uni;
-@group(0) @binding(1) var<storage, read> pts: array<f32>;
+// Read as bits: whether a value is finite is decided on its bits (finiteBits), which a compiler
+// assuming NaN never occurs cannot fold away the way it can \`w == w\`.
+@group(0) @binding(1) var<storage, read> pts: array<u32>;
+@group(0) @binding(2) var<storage, read> wts: array<u32>;
 
 struct VSOut {
   @builtin(position) pos: vec4f,
@@ -49,27 +56,48 @@ struct VSOut {
   @location(1) weight: f32,
 };
 
+fn finiteBits(b: u32) -> bool { return (b & 0x7f800000u) != 0x7f800000u; }
+
 // 4 vertices per instance as a triangle-strip quad; corners generated from the
 // vertex index, so no vertex buffers are needed.
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
   let base = u32(U.stride) * ii;
-  let cx = pts[base];
-  let cy = pts[base + 1u];
+  let bx = pts[base];
+  let by = pts[base + 1u];
   // Stride 2 carries no per-point weight, so fall back to the uniform one. Branch rather than
   // select(), which evaluates both arms — that would read pts[base + 2u] past the end of a
   // tightly-sized stride-2 buffer on the last point. (Robust buffer access makes that defined
   // rather than dangerous, but not reading it at all is clearer.)
-  var w = U.defaultWeight;
-  if (U.stride > 2.5) {
-    w = pts[base + 2u];
+  var wb = bitcast<u32>(U.defaultWeight);
+  if (U.separateWeights > 0.5) {
+    wb = wts[ii];
+  } else if (U.stride > 2.5) {
+    wb = pts[base + 2u];
   }
+  // One NaN would poison the kernel's whole footprint under additive blending: a non-finite weight
+  // counts as 0, and so does a point with a non-finite coordinate.
+  let placed = finiteBits(bx) && finiteBits(by);
+  var w = 0.0;
+  if (placed && finiteBits(wb)) {
+    w = bitcast<f32>(wb);
+  }
+  var o: VSOut;
+  o.off = vec2f(0.0);
+  o.weight = 0.0;
+  if (w == 0.0) {
+    // Adds nothing: a degenerate quad outside the clip volume, so no fragment runs. A filter that
+    // zeroes most weights then costs a vertex per point, not a footprint.
+    o.pos = vec4f(2.0, 2.0, 0.0, 1.0);
+    return o;
+  }
+  let cx = bitcast<f32>(bx);
+  let cy = bitcast<f32>(by);
   let R = U.sigma * U.radiusSigma;                       // square support half-extent (world)
   let corner = vec2f(f32(vi & 1u) * 2.0 - 1.0, f32((vi >> 1u) & 1u) * 2.0 - 1.0);
   let world = vec2f(cx, cy) + corner * R;
   let ndcX = (world.x - U.minX) * U.invSpanX * 2.0 - 1.0;
   let ndcY = (world.y - U.minY) * U.invSpanY * 2.0 - 1.0;
-  var o: VSOut;
   o.pos = vec4f(ndcX, ndcY, 0.0, 1.0);
   o.off = corner * R;
   o.weight = w;
@@ -335,6 +363,8 @@ interface PointSource {
   /** 3 = (x, y, weight); 2 = packed (x, y) with `defaultWeight` for all points. */
   stride: 2 | 3;
   defaultWeight: number;
+  /** One f32 weight per point, overriding both of the above's weights. */
+  weights?: GPUBuffer;
 }
 
 /** Additively render the points into the r32float target and copy it into the row-padded
@@ -388,6 +418,10 @@ function renderPoints(
     radiusSigma,
     pts.stride,
     pts.defaultWeight,
+    pts.weights ? 1 : 0,
+    0,
+    0,
+    0,
   ]);
   const { device, pipeline } = g;
   if (!pipeline) {
@@ -419,7 +453,9 @@ function renderPoints(
         // binding the buffer whole crosses maxStorageBufferBindingSize at ~5.6M points once a
         // larger call has been through — and past it the draw silently splats nothing. This is
         // the kernel MDV's note wants to point at 35M rows (420 MB), so it is on the path.
-        { binding: 1, resource: sized(pts.buffer, pts.n * pts.stride * 4) },
+        { binding: 1, resource: sized(pts.buffer, Math.max(1, pts.n) * pts.stride * 4) },
+        // Without separate weights the binding still needs a buffer; the shader never reads it.
+        { binding: 2, resource: pts.weights ? sized(pts.weights, Math.max(1, pts.n) * 4) : sized(pts.buffer, 4) },
       ],
     }),
   );
@@ -449,6 +485,10 @@ export interface ResidentSplatOptions {
   /** The largest point weight (default 1). Only the atomic path uses it, to set its fixed-point
    *  scale; a weight above it is clamped there. */
   maxWeight?: number;
+  /** Per-point weights in a buffer of their own (`n` f32), read in place of any in `points`, which
+   *  then supplies only x and y. Changing a filter is then a write of the weights alone; the
+   *  positions are not repacked or re-uploaded. Honoured by `splatDensityResident`. */
+  weights?: GPUBuffer;
 }
 
 /** Tier-2 form, TEXTURE output (ADR-0017): splat a GPU-resident point cloud straight into a
@@ -528,6 +568,7 @@ export async function splatDensityResident(points: GPUBuffer, n: number, dst: GP
       bbox: opts.bbox,
       stride: opts.stride ?? 2,
       maxWeight: opts.maxWeight ?? 1,
+      weights: opts.weights,
     });
     return;
   }
@@ -564,7 +605,7 @@ export async function splatDensityResident(points: GPUBuffer, n: number, dst: GP
     g,
     splatEnc,
     target.createView(),
-    { buffer: points, n, stride: opts.stride ?? 2, defaultWeight: 1 },
+    { buffer: points, n, stride: opts.stride ?? 2, defaultWeight: 1, weights: opts.weights },
     sigma,
     radiusSigma,
     opts.bbox,

@@ -56,7 +56,8 @@
     "bench:scan": "tsx scripts/bench-scan.ts",
     "bench:grid-index": "tsx scripts/bench-grid-index.ts",
     "bench:assembly": "tsx scripts/bench-tile-assembly.ts",
-    "bench:pcf-envelope": "tsx scripts/bench-pcf-envelope.ts"
+    "bench:pcf-envelope": "tsx scripts/bench-pcf-envelope.ts",
+    "bench:density-weights": "BENCH_DENSITY_WEIGHTS=1 vp test run -c vitest.gpu.config.ts packages/deck/src/densityWeights.bench.gpu.test.ts --silent=false"
   },
   "dependencies": {
     "@zarrita/storage": "^0.2.0",
