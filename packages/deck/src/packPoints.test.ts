@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { packPoints } from "./packPoints";
+import { maxFiniteWeight, packPoints, packPositions } from "./packPoints";
 
 describe("packPoints", () => {
   it("packs [x, y, w] with weight 1 by default", () => {
@@ -35,5 +35,42 @@ describe("packPoints", () => {
   it("has no bounds when nothing contributes", () => {
     expect(packPoints([1, 2], [1, 2], [0, Number.NaN]).bounds).toBeNull();
     expect(packPoints([], []).bounds).toBeNull();
+  });
+});
+
+describe("packPositions", () => {
+  it("packs [x, y] as given and bounds every placed point, whatever its weight", () => {
+    const { xy, n, bounds } = packPositions([0, Number.NaN, 10, 3], [0, 5, Number.POSITIVE_INFINITY, 4]);
+    expect(n).toBe(4);
+    expect([...xy]).toEqual([0, 0, Number.NaN, 5, 10, Number.POSITIVE_INFINITY, 3, 4]);
+    expect(bounds).toEqual([0, 0, 3, 4]);
+  });
+
+  it("keeps a coordinate that overflows f32 out of the bounds", () => {
+    expect(packPositions([0, 1e40, 2], [0, 0, 3]).bounds).toEqual([0, 0, 2, 3]);
+  });
+
+  it("has no bounds when no point is placed", () => {
+    expect(packPositions([Number.NaN], [1]).bounds).toBeNull();
+    expect(packPositions([], []).bounds).toBeNull();
+  });
+});
+
+describe("maxFiniteWeight", () => {
+  const placed = [0, 0, 0, 0, 0];
+  it("ignores non-finite weights and looks only at the first n", () => {
+    expect(maxFiniteWeight([0.5, Number.NaN, Number.POSITIVE_INFINITY, 2, 9], 4, placed, placed)).toBe(2);
+    expect(maxFiniteWeight([0, -1], 2, placed, placed)).toBe(0);
+  });
+
+  it("ignores the weights of points the splat leaves out", () => {
+    // A huge weight on an unplaced point would otherwise shrink the fixed-point scale to nothing.
+    expect(maxFiniteWeight([1, 1e30], 2, [0, Number.NaN], [0, 0])).toBe(1);
+  });
+
+  it("judges coordinates and weights as f32, as the splat reads them", () => {
+    // 1e40 is finite as a JS number but Infinity as f32, so the splat leaves those points out.
+    expect(maxFiniteWeight([1, 1e30], 2, [0, 1e40], [0, 0])).toBe(1);
+    expect(maxFiniteWeight([1, 1e40], 2, [0, 1], [0, 0])).toBe(1);
   });
 });

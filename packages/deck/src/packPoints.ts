@@ -53,3 +53,56 @@ export function packPoints(x: ArrayLike<number>, y: ArrayLike<number>, weights?:
   }
   return { xyw, n, bounds: minX <= maxX ? [minX, minY, maxX, maxY] : null, maxWeight };
 }
+
+export interface PackedPositions {
+  /** [x, y] per point, as given: the splat leaves out a point with a non-finite coordinate itself.
+   *  At least one point's worth, so the buffer is never zero-sized. */
+  xy: Float32Array;
+  /** Points packed. */
+  n: number;
+  /** Bounds of the points with finite coordinates (as f32), whatever their weights; null if there are none. */
+  bounds: Bounds | null;
+}
+
+/**
+ * The positions alone, for a splat that reads weights from a buffer of their own — so a weight change
+ * (a filter step) repacks and uploads nothing but the weights. The bounds cover every placed point,
+ * not just the contributing ones: they no longer depend on the weights, so a filter does not need a
+ * scan over the points to find them.
+ */
+export function packPositions(x: ArrayLike<number>, y: ArrayLike<number>): PackedPositions {
+  const n = Math.min(x.length, y.length);
+  const xy = new Float32Array(Math.max(1, n) * 2);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const px = x[i]!;
+    const py = y[i]!;
+    xy[2 * i] = px;
+    xy[2 * i + 1] = py;
+    // As the splat sees them: a value finite here may overflow to Infinity as f32.
+    if (!(isFiniteF32(px) && isFiniteF32(py))) continue;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  return { xy, n, bounds: minX <= maxX ? [minX, minY, maxX, maxY] : null };
+}
+
+/** Finite once stored as f32, which is how the splat reads it: 1e40 is finite here but not there. */
+const isFiniteF32 = (v: number) => Number.isFinite(Math.fround(v));
+
+/** The largest finite weight among the placed points (0 if none is positive) — the atomic splat's
+ *  fixed-point scale. A point the splat leaves out (a non-finite coordinate) must not set it: one
+ *  huge weight there would scale every real contribution down to nothing. */
+export function maxFiniteWeight(weights: ArrayLike<number>, n: number, x: ArrayLike<number>, y: ArrayLike<number>): number {
+  let m = 0;
+  for (let i = 0; i < n; i++) {
+    const w = Math.fround(weights[i]!);
+    if (w > m && w !== Infinity && isFiniteF32(x[i]!) && isFiniteF32(y[i]!)) m = w;
+  }
+  return m;
+}

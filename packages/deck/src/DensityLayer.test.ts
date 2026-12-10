@@ -167,3 +167,42 @@ describe("DensityLayer teardown", () => {
     );
   });
 });
+
+describe("DensityLayer rejected weights", () => {
+  class FakeGPUBuffer {
+    constructor(public size: number) {}
+  }
+
+  /** Update `layer` as deck would, with `props` merged into its current ones. */
+  function update(m: ReturnType<typeof mountLayer>, props: object) {
+    const oldProps = m.layer.props;
+    const next = new DensityLayer({ ...oldProps, ...props });
+    Object.assign(m.layer, { props: next.props });
+    m.layer.updateState({ props: m.layer.props, oldProps, context: m.context, changeFlags: { somethingChanged: true } } as never);
+  }
+
+  /** A view change: deck calls updateState with the same props. */
+  function viewChange(m: ReturnType<typeof mountLayer>) {
+    const props = m.layer.props;
+    m.layer.updateState({ props, oldProps: props, context: m.context, changeFlags: { somethingChanged: true } } as never);
+  }
+
+  it("shows nothing — not every point at weight 1 — until valid weights arrive, even from a splat in flight", async () => {
+    vi.stubGlobal("GPUBuffer", FakeGPUBuffer);
+    const m = mountLayer(); // a splat in flight
+    update(m, { weights: new FakeGPUBuffer(8) }); // 100 points need 400 bytes
+    expect(m.layerErrors.map((e) => e.message).join()).toMatch(/400/);
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).toBeNull(); // the in-flight splat did not publish
+    viewChange(m);
+    await flush();
+    expect(gpu.parked).toEqual([]); // and a view change starts no splat
+    expect(m.layer.state.shown).toBeNull();
+
+    update(m, { weights: new FakeGPUBuffer(400) });
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).not.toBeNull();
+  });
+});

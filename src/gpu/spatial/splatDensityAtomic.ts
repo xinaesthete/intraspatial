@@ -16,7 +16,7 @@
 //
 // It evaluates the Gaussian at the same cell centres, over the same square support (±radiusSigma·σ),
 // as the rasteriser does, so the two paths agree to rounding. Weights must be ≥ 0 (a density's are);
-// a negative or non-finite weight contributes nothing.
+// a negative or non-finite weight contributes nothing, nor does a point with a non-finite coordinate.
 //
 // It is slower than hardware blending — every footprint cell is an atomic, contended where points
 // are dense — and it is meant as the fallback, not the default.
@@ -29,22 +29,35 @@ struct Uni {
   minX: f32, maxY: f32, cellX: f32, cellY: f32,
   inv2s2: f32, R: f32, scale: f32, defaultWeight: f32,
   n: u32, stride: u32, w: u32, h: u32,
-  rowThreads: u32, cells: u32, pad0: u32, pad1: u32,
+  /** 1: weights come from \`wts\`, one per point, and \`pts\` supplies x and y only. */
+  rowThreads: u32, cells: u32, separateWeights: u32, pad1: u32,
 };
 @group(0) @binding(0) var<uniform> U: Uni;
-@group(0) @binding(1) var<storage, read> pts: array<f32>;
+// Read as bits, so finiteness is decided on them — see the render path's \`finiteBits\`.
+@group(0) @binding(1) var<storage, read> pts: array<u32>;
 /** [lo for every cell | hi for every cell] */
 @group(0) @binding(2) var<storage, read_write> acc: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> wts: array<u32>;
+
+fn finiteBits(b: u32) -> bool { return (b & 0x7f800000u) != 0x7f800000u; }
 
 @compute @workgroup_size(${WG})
 fn splat(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x + gid.y * U.rowThreads;
   if (i >= U.n) { return; }
   let b = i * U.stride;
-  let px = pts[b];
-  let py = pts[b + 1u];
-  var wt = U.defaultWeight;
-  if (U.stride == 3u) { wt = pts[b + 2u]; }
+  let bx = pts[b];
+  let by = pts[b + 1u];
+  var wb = bitcast<u32>(U.defaultWeight);
+  if (U.separateWeights == 1u) {
+    wb = wts[i];
+  } else if (U.stride == 3u) {
+    wb = pts[b + 2u];
+  }
+  if (!(finiteBits(bx) && finiteBits(by) && finiteBits(wb))) { return; }
+  let px = bitcast<f32>(bx);
+  let py = bitcast<f32>(by);
+  let wt = bitcast<f32>(wb);
   if (!(wt > 0.0)) { return; }
 
   // Cells whose centre lies within [p − R, p + R]: column c's centre is minX + (c + ½)·cellX, and
@@ -141,6 +154,8 @@ export interface AtomicSplatOptions {
   stride: 2 | 3;
   /** The largest weight among the points (≥ any `w`); sets the fixed-point scale. */
   maxWeight: number;
+  /** One f32 weight per point, read in place of any in `points`. */
+  weights?: GPUBuffer;
 }
 
 /** Splat into `dst` (width·height f32, row 0 = bbox maxY) — the same layout `splatDensityResident`
@@ -181,7 +196,7 @@ export async function splatDensityAtomic(
     scale,
     1,
   ]);
-  new Uint32Array(su, 32, 8).set([n, stride, w, h, splatGrid.x * WG, cells, 0, 0]);
+  new Uint32Array(su, 32, 8).set([n, stride, w, h, splatGrid.x * WG, cells, opts.weights ? 1 : 0, 0]);
   device.queue.writeBuffer(ctx.splatUni, 0, su);
   const ru = new ArrayBuffer(16);
   new Uint32Array(ru, 0, 2).set([cells, resolveGrid.x * WG]);
@@ -201,6 +216,8 @@ export async function splatDensityAtomic(
         { binding: 0, resource: { buffer: ctx.splatUni } },
         { binding: 1, resource: { buffer: points, size: Math.max(4, n * stride * 4) } },
         { binding: 2, resource: { buffer: ctx.acc, size: bytes } },
+        // Without separate weights the binding still needs a buffer; the shader never reads it.
+        { binding: 3, resource: opts.weights ? { buffer: opts.weights, size: Math.max(4, n * 4) } : { buffer: points, size: 4 } },
       ],
     }),
   );
