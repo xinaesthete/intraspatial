@@ -53,8 +53,14 @@ describe("packPositions", () => {
 });
 
 describe("maxFiniteWeight", () => {
+  const placed = [0, 0, 0, 0, 0];
   it("ignores non-finite weights and looks only at the first n", () => {
-    expect(maxFiniteWeight([0.5, Number.NaN, Number.POSITIVE_INFINITY, 2, 9], 4)).toBe(2);
-    expect(maxFiniteWeight([0, -1], 2)).toBe(0);
+    expect(maxFiniteWeight([0.5, Number.NaN, Number.POSITIVE_INFINITY, 2, 9], 4, placed, placed)).toBe(2);
+    expect(maxFiniteWeight([0, -1], 2, placed, placed)).toBe(0);
+  });
+
+  it("ignores the weights of points the splat leaves out", () => {
+    // A huge weight on an unplaced point would otherwise shrink the fixed-point scale to nothing.
+    expect(maxFiniteWeight([1, 1e30], 2, [0, Number.NaN], [0, 0])).toBe(1);
   });
 });

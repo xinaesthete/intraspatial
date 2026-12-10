@@ -91,12 +91,14 @@ export function packPositions(x: ArrayLike<number>, y: ArrayLike<number>): Packe
   return { xy, n, bounds: minX <= maxX ? [minX, minY, maxX, maxY] : null };
 }
 
-/** The largest finite weight (0 if none is positive) — the atomic splat's fixed-point scale. */
-export function maxFiniteWeight(weights: ArrayLike<number>, n: number): number {
+/** The largest finite weight among the placed points (0 if none is positive) — the atomic splat's
+ *  fixed-point scale. A point the splat leaves out (a non-finite coordinate) must not set it: one
+ *  huge weight there would scale every real contribution down to nothing. */
+export function maxFiniteWeight(weights: ArrayLike<number>, n: number, x: ArrayLike<number>, y: ArrayLike<number>): number {
   let m = 0;
   for (let i = 0; i < n; i++) {
     const w = weights[i]!;
-    if (w > m && w !== Infinity) m = w;
+    if (w > m && w !== Infinity && Number.isFinite(x[i]!) && Number.isFinite(y[i]!)) m = w;
   }
   return m;
 }

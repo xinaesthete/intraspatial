@@ -314,6 +314,10 @@ type State = {
   ownWeights?: GPUBuffer;
   /** What the splat reads weights from: `ownWeights`, the host's own GPUBuffer, or nothing (all 1). */
   weights?: GPUBuffer;
+  /** False after `weights` were rejected, until a later update accepts them: nothing is splatted or
+   *  shown meanwhile. (No binding means every weight is 1 — which would draw every point, not the
+   *  host's filter.) */
+  weightsValid: boolean;
   dataBounds: Bounds | null;
   field?: GPUBuffer;
   fieldWrap?: Buffer;
@@ -373,6 +377,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       shownSigma: 1,
       ready: false,
       maxWeight: 1,
+      weightsValid: true,
     };
     this.state = s;
     const device = this.context.device;
@@ -421,7 +426,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       props.weights !== oldProps.weights ||
       props.maxWeight !== oldProps.maxWeight ||
       props.device !== oldProps.device ||
-      (triggers !== false && (triggers.all || triggers.weights));
+      Boolean(triggers && (triggers.all || triggers.weights));
     if (positionsChanged) this.uploadPositions();
     // After the positions: the point count sizes the weights.
     if (positionsChanged || weightsChanged) {
@@ -469,6 +474,13 @@ export class DensityLayer extends Layer<DensityLayerProps> {
   /** Point the splat at this layer's weights. False (having said why) when they cannot be used. */
   private uploadWeights(): boolean {
     const s = this.state;
+    s.weightsValid = this.bindWeights();
+    if (!s.weightsValid) s.shown = null;
+    return s.weightsValid;
+  }
+
+  private bindWeights(): boolean {
+    const s = this.state;
     const { weights, device, maxWeight } = this.props;
     const n = s.pointCount;
     const blendable = s.device!.features.has("float32-blendable");
@@ -479,14 +491,10 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     }
     if (isGpuBuffer(weights)) {
       if (device && device !== s.device) {
-        s.weights = undefined;
-        s.shown = null;
         this.fail("DensityLayer: `device` is not the device deck renders with, so `weights` cannot be read");
         return false;
       }
       if (weights.size < n * 4) {
-        s.weights = undefined;
-        s.shown = null;
         this.fail(`DensityLayer: the weights buffer holds ${weights.size} bytes; ${n} points need ${n * 4}`);
         return false;
       }
@@ -502,7 +510,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     if (n > 0) s.device!.queue.writeBuffer(s.ownWeights, 0, f32.buffer, f32.byteOffset, n * 4);
     s.weights = s.ownWeights;
     // Only the fallback splat needs the maximum: no scan where blending does the work.
-    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n) || 1);
+    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, this.props.x, this.props.y) || 1);
     return true;
   }
 
@@ -577,7 +585,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       s.again = true;
       return;
     }
-    const input = this.planInput();
+    const input = s.weightsValid ? this.planInput() : null;
     if (!input) {
       s.shown = null;
       return;
@@ -638,7 +646,8 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     // Finalized during an await: submit nothing more. What the kernels hold is retired, not destroyed.
     if (s.finalized) return;
     await fieldMaxResident(s.field, cells, s.max!, s.device);
-    if (s.finalized) return;
+    // Finalized, or the weights were rejected meanwhile: this field is not one to show.
+    if (s.finalized || !s.weightsValid) return;
     // Both submitted; queue order puts them before any draw recorded from here on.
     s.shown = plan;
     s.shownVersion = version;
