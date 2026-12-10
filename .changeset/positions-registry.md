@@ -14,3 +14,7 @@ buffer, so no layout is repacked.
 `DensityLayer` takes `positions` (any registry source; `x`/`y` remain as shorthand) and leases its
 points from the registry, so layers over the same coordinates share them, and its bounds come from
 the GPU instead of a host scan. `updateTriggers: { positions }` announces an in-place rewrite.
+
+`TcmLayer` takes `positions` too, sharing the lease with any `DensityLayer` over the same points.
+`TcmRenderer`'s `ResidentPoints.points` may be `{ x, y }` axis views, and the render now leaves out a
+point with a non-finite coordinate itself. `packTcmWeights` packs the two weightings alone.

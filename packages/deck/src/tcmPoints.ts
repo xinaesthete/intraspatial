@@ -38,19 +38,42 @@ export function packTcmPoints(
   weightsB?: ArrayLike<number> | null,
 ): TcmPoints {
   const n = Math.min(x.length, y.length);
-  const m = Math.max(1, n);
-  const xy = new Float32Array(2 * m);
-  const wA = new Float32Array(m);
-  const wB = new Float32Array(m);
-  const a = new Extent();
-  const all = new Extent();
-  let totalB = 0;
+  const xy = new Float32Array(2 * Math.max(1, n));
   for (let i = 0; i < n; i++) {
     const px = x[i]!;
     const py = y[i]!;
     if (!Number.isFinite(px) || !Number.isFinite(py)) continue; // left out: zeros already
     xy[2 * i] = px;
     xy[2 * i + 1] = py;
+  }
+  return { xy, ...packTcmWeights(n, weightsA, weightsB, { x, y }) };
+}
+
+export type TcmWeights = Omit<TcmPoints, "xy">;
+
+/**
+ * Both weightings of `n` points, cleaned, and the sums the layer needs from them. With the host's
+ * `columns`, a point with a non-finite coordinate gets weight 0 and the bounds are found. Without
+ * them (positions only on the GPU, where the render leaves such points out itself), every point
+ * counts as placed, its B weight counts in `totalB`, and both bounds are null: the caller takes
+ * them from the positions registry's extent.
+ */
+export function packTcmWeights(
+  n: number,
+  weightsA?: ArrayLike<number> | null,
+  weightsB?: ArrayLike<number> | null,
+  columns?: { x: ArrayLike<number>; y: ArrayLike<number> },
+): TcmWeights {
+  const m = Math.max(1, n);
+  const wA = new Float32Array(m);
+  const wB = new Float32Array(m);
+  const a = new Extent();
+  const all = new Extent();
+  let totalB = 0;
+  for (let i = 0; i < n; i++) {
+    const px = columns ? columns.x[i]! : 0;
+    const py = columns ? columns.y[i]! : 0;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) continue; // left out: zeros already
     all.add(px, py);
     const ai = weightsA ? clean(weightsA[i]) : 1;
     const bi = weightsB ? clean(weightsB[i]) : 1;
@@ -59,7 +82,9 @@ export function packTcmPoints(
     totalB += bi;
     if (ai > 0) a.add(px, py);
   }
-  return { xy, wA, wB, n, boundsA: a.bounds(), boundsAll: all.bounds(), totalB };
+  return columns
+    ? { wA, wB, n, boundsA: a.bounds(), boundsAll: all.bounds(), totalB }
+    : { wA, wB, n, boundsA: null, boundsAll: null, totalB };
 }
 
 class Extent {

@@ -101,6 +101,9 @@ rewriting coordinates in place, set `updateTriggers: { positions: <anything new>
 upload and bounds stay in use and the grid is silently wrong. Coordinates are f32; convert f64 in
 the loader.
 
+`TcmLayer` takes the same `positions`, and shares the upload with a `DensityLayer` over the same
+points.
+
 ### Cost
 
 The grid is reused while the view pans within a margin and re-made about every half-octave of zoom.

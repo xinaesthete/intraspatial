@@ -40,16 +40,53 @@ vi.mock("intraspatial/gpu/spatial/tcmRender", () => ({
       gpu.renderers.push(this);
     }
     renderResident(input: never, o: never) {
-      const { a, b } = input as { a: { points: FakeBuffer; weights: FakeBuffer }; b: { points: FakeBuffer; weights: FakeBuffer } };
+      type Pts = { points: { x: { buffer: FakeBuffer } }; weights: FakeBuffer };
+      const { a, b } = input as { a: Pts; b: Pts };
       const { out } = o as { out: { buffer: FakeBuffer; max: FakeBuffer } };
       if (this.destroyed) throw new Error("used after destroy()");
-      for (const buf of [a.points, a.weights, b.points, b.weights, out.buffer, out.max]) gpu.use(buf, "submit");
+      for (const buf of [a.points.x.buffer, a.weights, b.points.x.buffer, b.weights, out.buffer, out.max]) gpu.use(buf, "submit");
       gpu.renders.push({ input, o });
       return {};
     }
     destroy() {
       this.destroyed = true;
     }
+  },
+}));
+
+// The registry: leases of the same x array share one fake buffer, destroyed when the last is
+// released. An extent is asked for only for points not given as host columns.
+const shared = vi.hoisted(() => new Map<object, { buffer: { destroy(): void }; users: number }>());
+const extents = vi.hoisted(() => ({ asked: 0 }));
+vi.mock("intraspatial/gpu/spatial/positions", () => ({
+  invalidatePositions() {},
+  leasePositions(device: { createBuffer(p: { size: number; label: string }): FakeBuffer }, source: { x: ArrayLike<number>; n?: number }) {
+    const n = source.n ?? source.x.length;
+    let entry = shared.get(source.x);
+    if (!entry) {
+      entry = { buffer: device.createBuffer({ size: n * 8, label: "positions" }), users: 0 };
+      shared.set(source.x, entry);
+    }
+    entry.users++;
+    const { buffer } = entry;
+    let released = false;
+    return {
+      x: { buffer, offset: 0, stride: 1 },
+      y: { buffer, offset: n, stride: 1 },
+      n,
+      get extent2() {
+        extents.asked++;
+        return Promise.resolve({ min: [0, 0], max: [0.9, 0.9] });
+      },
+      release() {
+        if (released) return;
+        released = true;
+        if (--entry.users === 0) {
+          shared.delete(source.x);
+          buffer.destroy();
+        }
+      },
+    };
   },
 }));
 
@@ -84,6 +121,8 @@ beforeEach(() => {
   gpu.errors.length = 0;
   gpu.renders.length = 0;
   gpu.renderers.length = 0;
+  shared.clear();
+  extents.asked = 0;
 });
 
 afterEach(() => {
@@ -183,13 +222,13 @@ describe("TcmLayer", () => {
     expect(gpu.errors).toEqual([]);
     expect(next.state.pointCount).toBe(big);
     // The first points/weights buffers were too small: they are gone, the new ones live.
-    expect(handle.buffers.filter((b) => b.destroyed).map((b) => b.label)).toEqual(["tcm-3:xy", "tcm-3:weightsA", "tcm-3:weightsB"]);
+    expect(handle.buffers.filter((b) => b.destroyed).map((b) => b.label)).toEqual(["positions", "tcm-3:weightsA", "tcm-3:weightsB"]);
   });
 
   it("labels every buffer with the layer id, so a device error names its layer", () => {
     const { handle } = mountLayer();
     expect(handle.buffers.map((b) => b.label ?? "").sort()).toEqual(
-      ["tcm-3:field", "tcm-3:max", "tcm-3:ramp", "tcm-3:weightsA", "tcm-3:weightsB", "tcm-3:xy"].sort(),
+      ["tcm-3:field", "tcm-3:max", "tcm-3:ramp", "tcm-3:weightsA", "tcm-3:weightsB", "positions"].sort(),
     );
     expect(gpu.renderers.map((r) => r.label)).toEqual(["tcm-3:tcm"]);
   });
@@ -207,5 +246,33 @@ describe("TcmLayer", () => {
     const { layer, layerErrors } = mountLayer({}, new FakeGPUDevice(), "webgl");
     expect(layerErrors.map((e) => e.message)).toEqual([expect.stringMatching(/needs deck on WebGPU/)]);
     expect(layer.state.ready).toBe(false);
+  });
+});
+
+describe("TcmLayer positions", () => {
+  const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+
+  it("host columns as `positions` read on the host: no extent asked, and a new object for them changes nothing", () => {
+    const { setProps } = mountLayer({ positions: { x: X, y: Y } });
+    expect(gpu.renders).toHaveLength(1);
+    setProps({ positions: { x: X, y: Y } });
+    expect(gpu.renders).toHaveLength(1);
+    expect(extents.asked).toBe(0);
+  });
+
+  it("points only on the GPU: renders once the registry's extent arrives, with ρ_B over it", async () => {
+    const handle = new FakeGPUDevice();
+    const buffer = handle.createBuffer({ size: N * 8, label: "host:xy" });
+    const m = mountLayer(
+      { positions: { x: { buffer, offset: 0, stride: 2 }, y: { buffer, offset: 1, stride: 2 }, n: N } as never },
+      handle,
+    );
+    expect(gpu.renders).toHaveLength(0); // no bounds yet
+    await flush();
+    expect(extents.asked).toBe(1);
+    expect(gpu.renders).toHaveLength(1);
+    // Every B weight counts, over the extent [0, 0.9]².
+    expect(gpu.renders[0]!.input.rhoB).toBeCloseTo(34 / 0.81, 4);
+    expect(m.layer.state.boundsA).toEqual([0, 0, 0.9, 0.9]);
   });
 });

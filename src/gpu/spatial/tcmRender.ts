@@ -48,10 +48,12 @@ import { type KernelSpec, kernelCode, TOPHAT } from "#src/spatial/kernels";
 import type { CellCloud } from "#src/spatial/tcm";
 import type { TcmKernelParams } from "#src/spatial/tcmKernel";
 import { checkBindingSize, getDevice, perDevice, sized, writeView } from "../device";
+import { type AxisView, type BoundAxis, bindAxis, packedAxes } from "./axisView";
 import { KERNEL_WGSL } from "./kernelWgsl";
 
-// Uniform block shared by both passes: one flat Float32Array, no std140 padding puzzles.
+// Uniform block shared by both passes: 20 f32, then each pass's axis offsets and strides as u32.
 const UNI_FLOATS = 20;
+const UNI_WORDS = UNI_FLOATS + 8;
 
 const SHADER = /* wgsl */ `
 struct Uni {
@@ -62,10 +64,18 @@ struct Uni {
   rhoB: f32, alpha: f32,            // pass 2: CSR density and the extreme threshold
   markW: f32, markH: f32,           // pass 2: mark texture size
   pad0: f32, pad1: f32, pad2: f32, pad3: f32,
+  // Where each pass's points are (\`axisView.ts\`): element 0's index in its binding, and the step
+  // between points. Pass 1 draws B, pass 2 draws A; packed [x, y] is (0, 2) and (1, 2).
+  bxo: u32, bxs: u32, byo: u32, bys: u32,
+  axo: u32, axs: u32, ayo: u32, ays: u32,
 };
 @group(0) @binding(0) var<uniform> U: Uni;
-@group(0) @binding(1) var<storage, read> pts: array<f32>;   // packed [x0,y0,x1,y1,...]
+// Coordinates read as bits, so finiteness is decided on them (see splatDensity's \`finiteBits\`).
+@group(0) @binding(1) var<storage, read> X: array<u32>;
+@group(0) @binding(4) var<storage, read> Y: array<u32>;
 @group(0) @binding(3) var<storage, read> wts: array<f32>;   // one weight per point; 0 = left out
+
+fn finiteBits(b: u32) -> bool { return (b & 0x7f800000u) != 0x7f800000u; }
 
 ${KERNEL_WGSL}
 
@@ -100,10 +110,13 @@ struct KOut { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(
 @vertex
 fn vsKernel(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> KOut {
   let c = corner(vi);
-  let centre = vec2f(pts[2u * ii], pts[2u * ii + 1u]);
+  let bx = X[U.bxo + ii * U.bxs];
+  let by = Y[U.byo + ii * U.bys];
+  let centre = vec2f(bitcast<f32>(bx), bitcast<f32>(by));
   let w = wts[ii];
   var o: KOut;
-  o.pos = select(OFF, toMarkNdc(centre + c * U.radius), w > 0.0);
+  // A point with a non-finite coordinate is left out, as one of weight 0 is.
+  o.pos = select(OFF, toMarkNdc(centre + c * U.radius), w > 0.0 && finiteBits(bx) && finiteBits(by));
   o.off = c * U.radius;
   o.weight = w;
   return o;
@@ -147,14 +160,17 @@ struct TOut { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(
 @vertex
 fn vsTcm(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TOut {
   let c = corner(vi);
-  let centre = vec2f(pts[2u * ii], pts[2u * ii + 1u]);
+  let ax = X[U.axo + ii * U.axs];
+  let ay = Y[U.ayo + ii * U.ays];
+  let placed = finiteBits(ax) && finiteBits(ay);
+  let centre = select(vec2f(0.0), vec2f(bitcast<f32>(ax), bitcast<f32>(ay)), placed);
   let w = wts[ii];
   let R = U.sigma * U.radiusSigma;
   // eq 9 -> eqs 10-13, once per CELL. This is the load-bearing line.
   var m = 0.0;
   if (U.rhoB > 0.0) { m = sampleMark(centre) / U.rhoB; }
   var o: TOut;
-  o.pos = select(OFF, toNdc(centre + c * R), w > 0.0);
+  o.pos = select(OFF, toNdc(centre + c * R), w > 0.0 && placed);
   o.off = c * R;
   o.weight = w * markToM(m, U.alpha);
   return o;
@@ -292,10 +308,12 @@ export interface TcmGrid {
   height: number;
 }
 
-/** Points on the device: `points` is [x, y] per point (f32), `weights` one f32 per point. Both need
- *  STORAGE usage and must hold at least `count` points (and at least one, even when `count` is 0). */
+/** Points on the device: `points` is one buffer of [x, y] per point (f32), or a view per axis
+ *  (`axisView.ts`: separate columns, either order of an n×2 array, a positions-registry lease);
+ *  `weights` is one f32 per point. Both need STORAGE usage and must hold at least `count` points
+ *  (and at least one, even when `count` is 0). A point with a non-finite coordinate is left out. */
 export interface ResidentPoints {
-  points: GPUBuffer;
+  points: GPUBuffer | { x: AxisView; y: AxisView };
   weights: GPUBuffer;
   count: number;
 }
@@ -432,7 +450,7 @@ export class TcmRenderer {
     this.label = label;
     this.uni = device.createBuffer({
       label: `${label}:uniforms`,
-      size: UNI_FLOATS * 4,
+      size: UNI_WORDS * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
   }
@@ -450,25 +468,38 @@ export class TcmRenderer {
     // is encoded, so an oversized grid fails here rather than as a silent validation error.
     if (o.out?.max) checkBindingSize(device, this.label, tcmRowFloats(o.grid.width) * o.grid.height * 4);
 
-    const uni = new Float32Array(UNI_FLOATS);
+    const bAxes = this.bindPoints(input.b);
+    const aAxes = this.bindPoints(input.a);
+    const words = new ArrayBuffer(UNI_WORDS * 4);
+    const uni = new Float32Array(words, 0, UNI_FLOATS);
     gridUniforms(uni, 0, o.grid);
     gridUniforms(uni, 4, markGrid);
     uni.set(
       [o.radius, kernelCode(o.kernel ?? TOPHAT), o.sigma, o.radiusSigma ?? 4, input.rhoB, o.alpha, markGrid.width, markGrid.height],
       8,
     );
-    writeView(device.queue, this.uni, uni);
+    new Uint32Array(words, UNI_FLOATS * 4, 8).set([
+      bAxes.x.offset,
+      bAxes.x.stride,
+      bAxes.y.offset,
+      bAxes.y.stride,
+      aAxes.x.offset,
+      aAxes.x.stride,
+      aAxes.y.offset,
+      aAxes.y.stride,
+    ]);
+    device.queue.writeBuffer(this.uni, 0, words);
 
     // Both passes in one encoder: the render-pass boundary orders pass 2's reads of the mark after
     // pass 1's writes, and each pass binds its own points, so neither overwrites the other's inputs.
     const enc = device.createCommandEncoder({ label: `${this.label}:tcm` });
-    this.drawKernel(enc, pipes.kernel, mark, input.b);
+    this.drawKernel(enc, pipes.kernel, mark, input.b, bAxes);
     const pass = enc.beginRenderPass({
       label: `${this.label}:gamma`,
       colorAttachments: [{ view: gamma.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
     });
     pass.setPipeline(pipes.tcm);
-    pass.setBindGroup(0, this.tcmBindGroup(pipes.tcm, input.a, mark));
+    pass.setBindGroup(0, this.tcmBindGroup(pipes.tcm, input.a, aAxes, mark));
     if (input.a.count > 0) pass.draw(4, input.a.count);
     pass.end();
     if (o.out) this.encodeOut(enc, gamma, o.out);
@@ -504,13 +535,17 @@ export class TcmRenderer {
     this.live();
     const mark = (this.mark = this.target(this.mark, "mark", opts.width, opts.height));
     const grid: TcmGrid = { bbox: opts.bbox, width: opts.width, height: opts.height };
-    const uni = new Float32Array(UNI_FLOATS);
+    const cloud = this.uploadCloud({ xs, ys }, "b");
+    const axes = this.bindPoints(cloud);
+    const words = new ArrayBuffer(UNI_WORDS * 4);
+    const uni = new Float32Array(words, 0, UNI_FLOATS);
     gridUniforms(uni, 0, grid);
     gridUniforms(uni, 4, grid);
     uni.set([opts.radius, kernelCode(opts.kernel ?? TOPHAT)], 8);
-    writeView(this.device.queue, this.uni, uni);
+    new Uint32Array(words, UNI_FLOATS * 4, 4).set([axes.x.offset, axes.x.stride, axes.y.offset, axes.y.stride]);
+    this.device.queue.writeBuffer(this.uni, 0, words);
     const enc = this.device.createCommandEncoder({ label: `${this.label}:density` });
-    this.drawKernel(enc, pipelines(this.device).kernel, mark, this.uploadCloud({ xs, ys }, "b"));
+    this.drawKernel(enc, pipelines(this.device).kernel, mark, cloud, axes);
     this.device.queue.submit([enc.finish()]);
     return mark;
   }
@@ -615,13 +650,20 @@ export class TcmRenderer {
     };
   }
 
-  private drawKernel(enc: GPUCommandEncoder, pipeline: GPURenderPipeline, target: FieldTexture, b: ResidentPoints): void {
+  /** Each axis of `p` as bound, to the elements it reads (`bindAxis`). */
+  private bindPoints(p: ResidentPoints): { x: BoundAxis; y: BoundAxis } {
+    const n = Math.max(p.count, 1);
+    const axes = "x" in p.points ? p.points : packedAxes(p.points, 2);
+    return { x: bindAxis(this.device, axes.x, n, this.label), y: bindAxis(this.device, axes.y, n, this.label) };
+  }
+
+  private drawKernel(enc: GPUCommandEncoder, pipeline: GPURenderPipeline, target: FieldTexture, b: ResidentPoints, axes: BoundAxes): void {
     const pass = enc.beginRenderPass({
       label: `${this.label}:mark`,
       colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
     });
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.kernelBindGroup(pipeline, b));
+    pass.setBindGroup(0, this.kernelBindGroup(pipeline, b, axes));
     if (b.count > 0) pass.draw(4, b.count);
     pass.end();
   }
@@ -630,35 +672,37 @@ export class TcmRenderer {
   // are sized to THIS call (`sized` in `../device.ts`), because a grow-only buffer bound whole can
   // cross maxStorageBufferBindingSize long before the data does, and the pass then silently draws
   // nothing. In steady state this is one bind group per pass.
-  private kernelBindGroup(pipeline: GPURenderPipeline, b: ResidentPoints): GPUBindGroup {
+  private kernelBindGroup(pipeline: GPURenderPipeline, b: ResidentPoints, axes: BoundAxes): GPUBindGroup {
     const n = Math.max(b.count, 1);
-    const key = [pipeline, b.points, b.weights, n];
+    const key = [pipeline, ...axesKey(axes), b.weights, n];
     if (this.kernelBg && sameKey(this.kernelBg.key, key)) return this.kernelBg.bg;
     const bg = this.device.createBindGroup({
       label: `${this.label}:mark`,
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.uni } },
-        { binding: 1, resource: sized(b.points, n * 8) },
+        { binding: 1, resource: axes.x.binding },
         { binding: 3, resource: sized(b.weights, n * 4) },
+        { binding: 4, resource: axes.y.binding },
       ],
     });
     this.kernelBg = { bg, key };
     return bg;
   }
 
-  private tcmBindGroup(pipeline: GPURenderPipeline, a: ResidentPoints, mark: FieldTexture): GPUBindGroup {
+  private tcmBindGroup(pipeline: GPURenderPipeline, a: ResidentPoints, axes: BoundAxes, mark: FieldTexture): GPUBindGroup {
     const n = Math.max(a.count, 1);
-    const key = [pipeline, a.points, a.weights, n, mark.view];
+    const key = [pipeline, ...axesKey(axes), a.weights, n, mark.view];
     if (this.tcmBg && sameKey(this.tcmBg.key, key)) return this.tcmBg.bg;
     const bg = this.device.createBindGroup({
       label: `${this.label}:gamma`,
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.uni } },
-        { binding: 1, resource: sized(a.points, n * 8) },
+        { binding: 1, resource: axes.x.binding },
         { binding: 2, resource: mark.view },
         { binding: 3, resource: sized(a.weights, n * 4) },
+        { binding: 4, resource: axes.y.binding },
       ],
     });
     this.tcmBg = { bg, key };
@@ -706,6 +750,13 @@ export class TcmRenderer {
     pass.dispatchWorkgroups(groups);
     pass.end();
   }
+}
+
+type BoundAxes = { x: BoundAxis; y: BoundAxis };
+
+/** What a bind group over these axes depends on: each binding's buffer, offset and size. */
+function axesKey(axes: BoundAxes): unknown[] {
+  return [axes.x, axes.y].flatMap((a) => [a.binding.buffer, a.binding.offset, a.binding.size]);
 }
 
 function sameKey(a: unknown[], b: unknown[]): boolean {

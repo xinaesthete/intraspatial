@@ -27,15 +27,10 @@ import { Buffer } from "@luma.gl/core";
 import { Model } from "@luma.gl/engine";
 import type { ShaderModule } from "@luma.gl/shadertools";
 import { fieldMaxResident } from "intraspatial/gpu/spatial/fieldMax";
-import {
-  type AxisView,
-  invalidatePositions,
-  leasePositions,
-  type PositionsLease,
-  type PositionsSource,
-} from "intraspatial/gpu/spatial/positions";
+import { invalidatePositions, leasePositions, type PositionsLease, type PositionsSource } from "intraspatial/gpu/spatial/positions";
 import { splatDensityResident } from "intraspatial/gpu/spatial/splatDensity";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
+import { hostColumns, sameLease } from "./leases";
 import { maxFiniteWeight } from "./packPoints";
 
 /** An RGB or RGBA colour, components 0–255 (deck's convention). */
@@ -367,10 +362,6 @@ type State = {
   ready: boolean;
 };
 
-const sameView = (a: AxisView | undefined, b: AxisView | undefined) =>
-  a === b || (a !== undefined && b !== undefined && a.buffer === b.buffer && a.offset === b.offset && a.stride === b.stride);
-/** Two leases of the same registry entry: the same points, uploaded once. */
-const sameAxes = (a: PositionsLease, b: PositionsLease) => a.n === b.n && sameView(a.x, b.x) && sameView(a.y, b.y);
 const sameBounds = (a: Bounds | null, b: Bounds | null) => a === b || (a !== null && b !== null && a.every((v, i) => v === b[i]));
 
 const toUnit = (c: Color): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, (c[3] ?? 255) / 255];
@@ -525,7 +516,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       if (s.busy) s.retiredLeases.push(s.lease);
       else s.lease.release();
     }
-    const sameEntry = s.lease !== undefined && sameAxes(s.lease, lease);
+    const sameEntry = sameLease(s.lease, lease);
     s.lease = lease;
     s.pointCount = lease.n;
     const changed = !sameEntry || rewritten || boundsChanged;
@@ -599,7 +590,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     s.weights = s.ownWeights;
     // Only the fallback splat needs the maximum: no scan where blending does the work. Columns on
     // the host let it skip the weights of unplaced points; other positions cannot be read here.
-    const columns = this.props.positions ? undefined : { x: this.props.x, y: this.props.y };
+    const columns = hostColumns(this.positionsSource());
     s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, columns) || 1);
     return true;
   }

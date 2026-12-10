@@ -6,7 +6,7 @@ Placement, graph registration and f64 decided 2026-12-10 (below).
 | Slice | State |
 |---|---|
 | Registry, GPU extents, splats read `AxisView`s, `DensityLayer.positions` | done (`src/gpu/spatial/positions.ts`, `axisView.ts`) |
-| `TcmLayer` takes `positions` | next |
+| `TcmLayer` takes `positions`; `TcmRenderer` reads `AxisView`s | done |
 | Graph `points` values register by lease | next |
 | `splatVolume` reads `AxisView`s | with the 3D layer ([`density-3d.md`](density-3d.md)) |
 
