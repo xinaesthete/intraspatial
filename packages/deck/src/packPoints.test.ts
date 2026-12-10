@@ -46,6 +46,10 @@ describe("packPositions", () => {
     expect(bounds).toEqual([0, 0, 3, 4]);
   });
 
+  it("keeps a coordinate that overflows f32 out of the bounds", () => {
+    expect(packPositions([0, 1e40, 2], [0, 0, 3]).bounds).toEqual([0, 0, 2, 3]);
+  });
+
   it("has no bounds when no point is placed", () => {
     expect(packPositions([Number.NaN], [1]).bounds).toBeNull();
     expect(packPositions([], []).bounds).toBeNull();
@@ -62,5 +66,11 @@ describe("maxFiniteWeight", () => {
   it("ignores the weights of points the splat leaves out", () => {
     // A huge weight on an unplaced point would otherwise shrink the fixed-point scale to nothing.
     expect(maxFiniteWeight([1, 1e30], 2, [0, Number.NaN], [0, 0])).toBe(1);
+  });
+
+  it("judges coordinates and weights as f32, as the splat reads them", () => {
+    // 1e40 is finite as a JS number but Infinity as f32, so the splat leaves those points out.
+    expect(maxFiniteWeight([1, 1e30], 2, [0, 1e40], [0, 0])).toBe(1);
+    expect(maxFiniteWeight([1, 1e40], 2, [0, 1], [0, 0])).toBe(1);
   });
 });
