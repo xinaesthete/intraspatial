@@ -10,6 +10,11 @@
 // Keys are identity, never contents: rewriting coordinates in place without `invalidatePositions`
 // leaves the old extents (and, for arrays, the old upload) in use, which draws a silently wrong grid.
 //
+// GRAPH VALUES. A pooled buffer holds one value, then another: keyed by buffer, a lease of the next
+// value would get the previous value's extents. So a graph `points` value is keyed by its LEASE
+// token (`Positions.key`), which the pool makes afresh for every value and never writes into twice,
+// and the pool calls `forgetPositions` when the lease comes back.
+//
 // LIFETIME. A lease counts as one user. When the last is released the registry destroys the buffer
 // it uploaded (a caller's own buffer is never destroyed) and forgets the entry. A consumer must not
 // release while GPU work it encoded from the lease may still be submitted: release it once that work
@@ -25,6 +30,10 @@ export interface Positions {
   y: AxisView;
   z?: AxisView;
   n: number;
+  /** What the axes' contents belong to, when the buffer is reused for other values: a graph value's
+   *  lease token. Given, it keys the entry in place of the buffer, and `forgetPositions` with it
+   *  ends the entry. See `pointsPositions` in the graph runtime. */
+  key?: object;
 }
 
 /** Per-axis extent: `min` and `max` have one entry per axis (2 or 3). */
@@ -67,9 +76,14 @@ interface Entry {
   running: number;
   /** Every lease is released: free the buffers once no reduction is running. */
   released: boolean;
+  /** The value behind a keyed entry was released (`forgetPositions`): its buffer now holds
+   *  something else, so its extents are never computed again. */
+  forgotten: boolean;
 }
 
 const registries = new WeakMap<GPUDevice, Map<string, Entry>>();
+/** Per device, the entry keys made for each `Positions.key`, for `forgetPositions`. */
+const byValue = new WeakMap<GPUDevice, WeakMap<object, Set<string>>>();
 
 function registry(device: GPUDevice): Map<string, Entry> {
   let r = registries.get(device);
@@ -98,7 +112,10 @@ const isArraySource = (s: PositionsSource): s is { array: ArrayLike<number>; n: 
 const axisKey = (a: AxisView | undefined) => (a ? `${idOf(a.buffer)}@${a.offset}/${a.stride}` : "-");
 
 function keyOf(source: PositionsSource): string {
-  if (isGpuPositions(source)) return `gpu:${source.n}:${axisKey(source.x)}:${axisKey(source.y)}:${axisKey(source.z)}`;
+  if (isGpuPositions(source)) {
+    const owner = source.key ? `value:${idOf(source.key)}` : "gpu";
+    return `${owner}:${source.n}:${axisKey(source.x)}:${axisKey(source.y)}:${axisKey(source.z)}`;
+  }
   if (isArraySource(source)) return `array:${idOf(source.array)}:${source.n}:${source.cols}:${source.order}`;
   return `columns:${idOf(source.x)}:${idOf(source.y)}:${source.z ? idOf(source.z) : "-"}`;
 }
@@ -111,6 +128,13 @@ export function leasePositions(device: GPUDevice, source: PositionsSource): Posi
   if (!entry) {
     entry = makeEntry(device, key, source);
     r.set(key, entry);
+    if (isGpuPositions(source) && source.key) {
+      let values = byValue.get(device);
+      if (!values) byValue.set(device, (values = new WeakMap()));
+      let keys = values.get(source.key);
+      if (!keys) values.set(source.key, (keys = new Set()));
+      keys.add(key);
+    }
   }
   entry.users++;
   return leaseOf(device, entry);
@@ -123,6 +147,24 @@ export function invalidatePositions(device: GPUDevice, source: PositionsSource):
   if (!entry) return;
   if (entry.owned) upload(device, entry.owned, entry.source, entry.positions.n);
   entry.extents = undefined;
+}
+
+/** The value `key` names was released, and its buffer goes to another: end every entry made for
+ *  it. A lease still held over it keeps its axes, but its extents reject from now on. Called by the
+ *  graph runtime's buffer pool on every release; a no-op for a key with no entries. */
+export function forgetPositions(device: GPUDevice, key: object): void {
+  const values = byValue.get(device);
+  const keys = values?.get(key);
+  if (!keys) return;
+  values!.delete(key);
+  const r = registries.get(device);
+  for (const k of keys) {
+    const entry = r?.get(k);
+    if (!entry) continue;
+    r!.delete(k);
+    entry.forgotten = true;
+    entry.extents = undefined;
+  }
 }
 
 function leaseOf(device: GPUDevice, entry: Entry): PositionsLease {
@@ -143,7 +185,8 @@ function leaseOf(device: GPUDevice, entry: Entry): PositionsLease {
       if (released) return;
       released = true;
       if (--entry.users > 0) return;
-      registries.get(device)?.delete(entry.key);
+      // A forgotten entry's key may name a newer entry for the same value by now: not this one.
+      if (!entry.forgotten) registries.get(device)?.delete(entry.key);
       entry.released = true;
       // A reduction in flight may still submit work reading these: it frees them when it settles.
       if (entry.running === 0) free(entry);
@@ -161,7 +204,7 @@ function free(entry: Entry): void {
 // ---------------------------------------------------------------------------------------------
 
 function makeEntry(device: GPUDevice, key: string, source: PositionsSource): Entry {
-  if (isGpuPositions(source)) return { key, source, positions: { ...source }, users: 0, running: 0, released: false };
+  if (isGpuPositions(source)) return { key, source, positions: { ...source }, users: 0, running: 0, released: false, forgotten: false };
   // One buffer per source. Columns go in column-major, so every form is at most cols·n floats.
   const { n, cols } = isArraySource(source)
     ? { n: source.n, cols: source.cols }
@@ -176,7 +219,7 @@ function makeEntry(device: GPUDevice, key: string, source: PositionsSource): Ent
   const axis = (k: number): AxisView =>
     columnMajor ? { buffer: owned, offset: k * n, stride: 1 } : { buffer: owned, offset: k, stride: cols };
   const positions: Positions = { x: axis(0), y: axis(1), z: cols === 3 ? axis(2) : undefined, n };
-  return { key, source, owned, positions, users: 0, running: 0, released: false };
+  return { key, source, owned, positions, users: 0, running: 0, released: false, forgotten: false };
 }
 
 function upload(device: GPUDevice, dst: GPUBuffer, source: PositionsSource, n: number): void {
@@ -309,6 +352,9 @@ function getCtx(device: GPUDevice): Promise<Ctx> {
 }
 
 function extentsOf(device: GPUDevice, entry: Entry): Promise<{ e2: Extent | null; e3: Extent | null }> {
+  if (entry.forgotten) {
+    return Promise.reject(new Error("positions: the value these points belonged to was released; its buffer now holds another"));
+  }
   if (!entry.extents) {
     entry.running++;
     entry.extents = computeExtents(device, entry).finally(() => {

@@ -18,3 +18,9 @@ the GPU instead of a host scan. `updateTriggers: { positions }` announces an in-
 `TcmLayer` takes `positions` too, sharing the lease with any `DensityLayer` over the same points.
 `TcmRenderer`'s `ResidentPoints.points` may be `{ x, y }` axis views, and the render now leaves out a
 point with a non-finite coordinate itself. `packTcmWeights` packs the two weightings alone.
+
+Graph `points` values: `pointsPositions(value)` (from `intraspatial/graph`) gives a resident points
+value's axes for `leasePositions`, keyed by the value's lease rather than its buffer, and the buffer
+pool calls the new `forgetPositions` when the lease comes back, so a reused buffer never carries the
+previous value's extents.
+

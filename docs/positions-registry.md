@@ -7,7 +7,8 @@ Placement, graph registration and f64 decided 2026-12-10 (below).
 |---|---|
 | Registry, GPU extents, splats read `AxisView`s, `DensityLayer.positions` | done (`src/gpu/spatial/positions.ts`, `axisView.ts`) |
 | `TcmLayer` takes `positions`; `TcmRenderer` reads `AxisView`s | done |
-| Graph `points` values register by lease | next |
+| Graph `points` values keyed by lease (`pointsPositions`; the pool forgets on release) | done |
+| `graph.points(xs, ys)` reuses a registry upload | not started: ops read packed `[x, y]`, not `AxisView`s |
 | `splatVolume` reads `AxisView`s | with the 3D layer ([`density-3d.md`](density-3d.md)) |
 
 **Decision.** Positions become a **strided view into GPU buffers**, one per axis, held in a
@@ -133,10 +134,15 @@ inputs, not the path for a dataset.
 
 ## Graph `points` values
 
-A `points` value registers itself when the executor makes it: its buffer is packed `[x, y]`, so it is
-`x = (buffer, offset, 2)`, `y = (buffer, offset + 1, 2)`, the offset coming from a slice's byte
-offset. Layers and ops over the same points then share one buffer, and `graph.points(xs, ys)` given
-the arrays a layer already holds finds them in the registry instead of packing them again.
+`pointsPositions(value)` (in `intraspatial/graph`) gives a resident `points` value's axes: its buffer
+is packed `[x, y]`, so `x = (buffer, offset, 2)`, `y = (buffer, offset + 1, 2)`, the offset from a
+slice's byte offset, keyed by the value's lease. Registration is lazy: an entry exists only once a
+consumer leases it, so a value nobody bounds costs nothing. `BufferPool.release` calls
+`forgetPositions` with the lease, so the entry ends with the value.
+
+Not done: `graph.points(xs, ys)` given arrays a layer already holds could reuse the registry's
+upload, but the registry stores columns and graph ops read packed `[x, y]`. It waits for ops that
+take `AxisView`s.
 
 Two things differ from a host buffer:
 
@@ -147,8 +153,10 @@ Two things differ from a host buffer:
 | Bounds | computed when first asked for | the same: **lazily**, never for a value no consumer bounds |
 
 Keying on the lease matters: the pool hands a released buffer to the next value with new contents, so
-a buffer key would return the previous value's bounds. Invalidating on every write, not only on
-release, covers a re-run that writes new contents into the same lease.
+a buffer key would return the previous value's bounds. "Every write" needs no hook of its own: ops
+write only freshly leased outputs (feedback ping-pongs two leases), and every lease is a new token,
+so a rewrite is always a new key. A lease still held over a released value keeps its axes, but its
+extents reject.
 
 **Cost of that rule:** a value rewritten every frame (a simulation's positions) that a layer bounds
 every frame would pay a reduction and a readback each frame, and the layer would wait a frame for

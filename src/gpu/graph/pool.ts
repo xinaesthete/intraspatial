@@ -25,6 +25,7 @@
 //     pools it — which is what TypeGPU's `.read()` already does internally, and what
 //     splatDensity.ts:111-114 records crashing the vitest worker when done by hand.
 
+import { forgetPositions } from "../spatial/positions";
 import type { LeaseToken, ResidentBuffer, ResidentTexture, TextureLeaseToken } from "./handle";
 
 /** Smallest lease. Buckets are powers of two from here up, so a pool holds at most ~log2(max)
@@ -116,6 +117,9 @@ export class BufferPool {
     if (!this.live.delete(b.lease.id)) {
       throw new Error(`BufferPool.release: lease ${b.lease.id} is not live (double release?)`);
     }
+    // The next lease of this buffer is another value: what the positions registry knew of this
+    // one (its extents) must not be handed to it.
+    forgetPositions(this.device, b.lease);
     const slot = BufferPool.slot(b.lease.usage, b.lease.capacity);
     const list = this.free.get(slot);
     if (list) list.push(b.buffer);
