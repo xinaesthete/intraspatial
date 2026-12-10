@@ -29,17 +29,22 @@ on the GPU, so `GPUBuffer` should be the normal input, not an exception.
 /** One axis: element i is at buffer[offset + i * stride], f32, offset and stride in elements. */
 interface AxisView { buffer: GPUBuffer; offset: number; stride: number }
 
-interface Positions { x: AxisView; y: AxisView; n: number }
+/** z is optional: a 2D consumer ignores it, a 3D one requires it. */
+interface Positions { x: AxisView; y: AxisView; z?: AxisView; n: number }
+
+/** Per-axis extent, over the points a consumer of that dimension draws (see Bounds). */
+interface Extent { min: number[]; max: number[] }  // length 2 or 3
 
 /** What a host may hand over. */
 type PositionsSource =
-  | { x: ArrayLike<number>; y: ArrayLike<number> }                   // columns (MDV)
-  | { array: ArrayLike<number>; n: number; cols: number; order: "C" | "F" } // obsm['spatial']
+  | { x: ArrayLike<number>; y: ArrayLike<number>; z?: ArrayLike<number> } // columns (MDV)
+  | { array: ArrayLike<number>; n: number; cols: 2 | 3; order: "C" | "F" } // obsm['spatial']
   | Positions;                                                          // already on the GPU
 
-/** A shared, counted reference: positions on `device`, their bounds, and `release()`. */
+/** A shared, counted reference: positions on `device`, their extents, and `release()`. */
 interface PositionsLease extends Positions {
-  bounds: Promise<Bounds | null>;
+  extent2: Promise<Extent | null>;  // x, y over points with finite x and y
+  extent3?: Promise<Extent | null>; // x, y, z over points with finite x, y and z; only when z is given
   release(): void;
 }
 
@@ -62,7 +67,8 @@ Every source the layers meet is two `AxisView`s:
 | n×2, column-major (F) | 0, 1 | n, 1 |
 | graph `points` value (packed `[x, y]`) | 0, 2 | 1, 2 |
 
-The kernels take an offset and stride per axis, so none of these is repacked.
+The kernels take an offset and stride per axis, so none of these is repacked. z, when present, is at
+offset 2, stride 3 (C) or offset 2n, stride 1 (F).
 `splatDensityResident` gets `x: AxisView, y: AxisView` in place of `points` + `stride`. This adds one
 binding (x and y may be the same buffer, bound twice), which leaves the atomic path at 4 of the 8
 storage bindings allowed.
@@ -80,9 +86,10 @@ invalidating gives a silently wrong grid**. The layer docs have to say this plai
 
 ## Bounds
 
-A GPU min/max reduction over each axis, shaped like `fieldMaxResident` (per-workgroup reduction,
-then one atomic per workgroup). It skips non-finite values by their bits, as the splats do since #95.
-The result is 16 bytes, read back once per key.
+A GPU min/max reduction, shaped like `fieldMaxResident` (per-workgroup reduction, then one atomic per
+workgroup). It skips non-finite values by their bits, as the splats do since #95. One pass gives both
+extents when z is present: a 2D consumer must not lose a point whose z alone is NaN, because its splat
+never reads z. That is 4 + 6 values, 40 bytes, read back once per key.
 
 - **Cost:** about one frame of latency before the first plan. Planning cannot start without bounds,
   but nothing reads them again.
@@ -141,12 +148,45 @@ each. So a consumer keeps planning with the **last bounds** while new ones are c
 them in when they arrive. Bounds lag by a frame; nothing blocks. A borrowed lease (ADR-0023) keeps the
 lender's entry alive while the borrower uses it.
 
+## 3D
+
+**Decision (proposed).** A 3D density is a **separate layer**, not a mode of `DensityLayer`. The
+registry is 3D-ready now (`z`, `extent3`), so the 3D layer needs no change to it.
+
+The 2D and 3D layers differ in everything after the points:
+
+| | `DensityLayer` (2D) | 3D density layer |
+|---|---|---|
+| Field | screen-sized grid, ≤ 4M cells | voxel volume; cost grows with the cube of resolution, so its own memory budget |
+| Kernel | Gaussian, σ; density in weight per area | `splatVolume`'s compact `(1 − d²/R²)²`, R; levels mean something else |
+| Drawn as | fill, edge, contour lines | a surface at a level (`IsoSurfaceLayer` ray-marches one) |
+| Plan | visible rectangle + margin (`fieldPlan`) | the view frustum ∩ the data's support; needs a new plan |
+
+**Already built:** `splatVolume` (gathers the field on the GPU, direct or via a 3D grid index; already
+takes a separate `weights` buffer), `IsoSurfaceLayer` (draws a level from that field), `slabLevel`
+(the field value inside a slab at a given areal density — how a 2D level carries over to a thin
+section), and `fieldMaxResident` (relative levels work on any buffer).
+
+**To build:**
+
+| Piece | Notes |
+|---|---|
+| Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does |
+| `splatVolume` reads `AxisView`s | the same change as the 2D splat: x, y, z by offset and stride, finiteness checked on the bits |
+| The layer | registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
+| Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
+
+**Shared with the 2D layer:** the registry and its extents, weights as their own buffer (typed or
+`GPUBuffer`, with `updateTriggers`), `scale: "relative" | "absolute"`, and the device rules.
+
+**When it matters:** for a single section a 3D density is mostly a slab — the Xenium data measured
+here spans ~28 µm of z. It earns its cost on thick or serially-sectioned tissue.
+
 ## Not covered here
 
 - **Sharing the splat.** N layers on one set of positions still splat N times. Splatting up to four
   weight sets in one pass into an rgba32float target is a separate change, worth it only if profiling
   shows the splats dominate.
-- **z.** The layouts above ignore it. A 3D consumer adds `z: AxisView`.
 - **Weighted bounds.** Fitting the grid to the filtered subset needs a weighted reduction per filter
   step. #95 dropped this on purpose.
 
