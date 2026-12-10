@@ -1,13 +1,15 @@
 # Positions registry
 
 **Status:** design note, not started. Follows PR #95, where weights got a buffer of their own.
+Placement, graph registration and f64 decided 2026-12-10 (below).
 
 **Decision.** Positions become a **strided view into GPU buffers**, one per axis, held in a
 **per-device registry** in core (`intraspatial/gpu/spatial/positions`). The registry uploads a typed
 array once per device and caches its **bounds**, computed on the GPU. Layers given the same
 coordinates (several `DensityLayer`s, a `TcmLayer`, a graph `points` value) then share one buffer and
-one bounds result, and no host has to supply `bounds`. Float64 coordinates are converted to f32
-**once, at load**.
+one bounds result, and no host has to supply `bounds`. A graph `points` value **registers itself**,
+so a layer and an op over the same points share them too. Float64 coordinates are converted to f32
+**by the loader**, once; the registry sees only f32.
 
 ## Why
 
@@ -101,6 +103,11 @@ The result is 16 bytes, read back once per key.
 
 f32 is precise enough for coordinates: Xenium slides span ~10⁴ µm, where f32 spacing is ~10⁻³ µm.
 
+**The loader converts** (the sd.js/zarrita decode, in its worker), so `obsm['spatial']` reaches the
+registry as a `Float32Array` and is uploaded as it is. The registry still converts any other array
+it is handed, as `DensityLayer` does for weights now, but that is a fallback for small or hand-made
+inputs, not the path for a dataset.
+
 ## Lifetime
 
 - A lease counts its users. The registry destroys a buffer it uploaded when the last lease is released
@@ -108,6 +115,25 @@ f32 is precise enough for coordinates: Xenium slides span ~10⁴ µm, where f32 
 - A caller's `GPUBuffer` is never destroyed by the registry.
 - State is kept per device in a `WeakMap`, like the kernels' state, so a remounted canvas with a new
   device starts clean.
+
+## Graph `points` values
+
+A `points` value registers itself when the executor makes it: its buffer is packed `[x, y]`, so it is
+`x = (buffer, offset, 2)`, `y = (buffer, offset + 1, 2)`, the offset coming from a slice's byte
+offset. Layers and ops over the same points then share one buffer, and `graph.points(xs, ys)` given
+the arrays a layer already holds finds them in the registry instead of packing them again.
+
+Two things differ from a host buffer:
+
+| | Host `GPUBuffer` | Graph `points` value |
+|---|---|---|
+| Key | `(buffer, offset, stride)` | the value's **lease** (ADR-0017), not its buffer |
+| Invalidated | by the host (`updateTriggers`) | by the executor, when the lease is released |
+| Bounds | computed when first asked for | the same: **lazily**, never for a value no consumer bounds |
+
+Keying on the lease matters: the pool hands a released buffer to the next value with new contents, so
+a buffer key would return the previous value's bounds. A borrowed lease (ADR-0023) keeps the
+lender's entry alive while the borrower uses it.
 
 ## Not covered here
 
@@ -118,10 +144,15 @@ f32 is precise enough for coordinates: Xenium slides span ~10⁴ µm, where f32 
 - **Weighted bounds.** Fitting the grid to the filtered subset needs a weighted reduction per filter
   step. #95 dropped this on purpose.
 
+## Decided (2026-12-10)
+
+| Question | Decision |
+|---|---|
+| Where the registry lives | **Core** (`intraspatial/gpu/spatial/positions`), so graph ops and `TcmLayer` share it with the deck layers. |
+| Graph `points` values | **Register automatically**, keyed by lease (above). |
+| Who converts f64 | **The loader**, at decode. The registry's own conversion is only a fallback. |
+
 ## Open questions
 
-1. Should the registry live in core, as proposed, or in `@intraspatial/deck`? Core lets graph ops and
-   `TcmLayer` share it; deck keeps core's API smaller.
-2. Should a graph `points` value register itself automatically, so a layer and an op over the same
-   points share a buffer?
-3. Who converts f64: the loader (sd.js/zarrita decode), or the registry when given a `Float64Array`?
+1. Is a lease id stable enough to key on across a graph re-run that reuses the same lease for the same
+   value, or does the executor need to invalidate on every write to it?
