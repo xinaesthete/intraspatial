@@ -128,11 +128,17 @@ Two things differ from a host buffer:
 | | Host `GPUBuffer` | Graph `points` value |
 |---|---|---|
 | Key | `(buffer, offset, stride)` | the value's **lease** (ADR-0017), not its buffer |
-| Invalidated | by the host (`updateTriggers`) | by the executor, when the lease is released |
+| Invalidated | by the host (`updateTriggers`) | by the executor, on **every write** to the lease and on its release |
 | Bounds | computed when first asked for | the same: **lazily**, never for a value no consumer bounds |
 
 Keying on the lease matters: the pool hands a released buffer to the next value with new contents, so
-a buffer key would return the previous value's bounds. A borrowed lease (ADR-0023) keeps the
+a buffer key would return the previous value's bounds. Invalidating on every write, not only on
+release, covers a re-run that writes new contents into the same lease.
+
+**Cost of that rule:** a value rewritten every frame (a simulation's positions) that a layer bounds
+every frame would pay a reduction and a readback each frame, and the layer would wait a frame for
+each. So a consumer keeps planning with the **last bounds** while new ones are computed, and swaps
+them in when they arrive. Bounds lag by a frame; nothing blocks. A borrowed lease (ADR-0023) keeps the
 lender's entry alive while the borrower uses it.
 
 ## Not covered here
@@ -151,8 +157,4 @@ lender's entry alive while the borrower uses it.
 | Where the registry lives | **Core** (`intraspatial/gpu/spatial/positions`), so graph ops and `TcmLayer` share it with the deck layers. |
 | Graph `points` values | **Register automatically**, keyed by lease (above). |
 | Who converts f64 | **The loader**, at decode. The registry's own conversion is only a fallback. |
-
-## Open questions
-
-1. Is a lease id stable enough to key on across a graph re-run that reuses the same lease for the same
-   value, or does the executor need to invalidate on every write to it?
+| When a graph value's entry goes stale | **Every write** to its lease, and its release; consumers use the last bounds until new ones arrive. |
