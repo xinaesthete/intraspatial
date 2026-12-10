@@ -1,0 +1,16 @@
+---
+"intraspatial": minor
+"@intraspatial/deck": minor
+---
+
+A per-device positions registry, `intraspatial/gpu/spatial/positions`: `leasePositions` takes
+columns, an n×2 or n×3 array in either order, or axes already on the GPU, uploads arrays once per
+device, and finds their 2D and 3D extents on the GPU when first asked. Leases of the same source
+share one buffer and one extent; `invalidatePositions` announces an in-place rewrite.
+
+`splatDensityResident` takes `{ x, y }` axis views (buffer, offset, stride) as well as one packed
+buffer, so no layout is repacked.
+
+`DensityLayer` takes `positions` (any registry source; `x`/`y` remain as shorthand) and leases its
+points from the registry, so layers over the same coordinates share them, and its bounds come from
+the GPU instead of a host scan. `updateTriggers: { positions }` announces an in-place rewrite.

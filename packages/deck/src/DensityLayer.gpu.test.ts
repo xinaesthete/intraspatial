@@ -10,6 +10,7 @@ import { packPoints } from "./packPoints";
 
 vi.mock("intraspatial/gpu/spatial/splatDensity", () => import("../../../src/gpu/spatial/splatDensity"));
 vi.mock("intraspatial/gpu/spatial/fieldMax", () => import("../../../src/gpu/spatial/fieldMax"));
+vi.mock("intraspatial/gpu/spatial/positions", () => import("../../../src/gpu/spatial/positions"));
 // Only the draw needs luma's Model, and nothing is drawn here.
 vi.mock("@luma.gl/engine", () => ({
   Model: class {
@@ -106,8 +107,12 @@ async function update(m: Awaited<ReturnType<typeof mount>>, props: object, updat
   await settled(m.layer);
 }
 
-/** The layer's own point uploads; the kernels' uniform writes are not of interest here. */
-const uploads = (writes: string[]) => writes.filter((l) => /:(points|weights)$/.test(l));
+/** The point uploads: the layer's weights, and the positions registry's upload of the coordinates
+ *  (labelled by its key). The kernels' uniform writes are not of interest here. */
+const uploads = (writes: string[]) =>
+  writes
+    .filter((l) => l.endsWith(":weights") || l.startsWith("positions:columns"))
+    .map((l) => (l.startsWith("positions:") ? "positions" : l));
 
 async function settled(layer: Layer) {
   for (let i = 0; i < 500 && (layer.state.busy || !layer.state.shown); i++) await new Promise((r) => setTimeout(r, 2));
@@ -175,14 +180,14 @@ describe("DensityLayer: a weights-only update", () => {
     expect(await fieldOf(device, m.layer)).toEqual(await fullRepack(device, m.layer, x, y, w2));
   });
 
-  it("still repacks the positions when x or y change", async () => {
+  it("uploads the positions again when x or y change", async () => {
     const device = await getDevice();
     const { x, y, filter } = cloud(N);
     const w = filter(0);
     const m = await mount(device, { id: "xy", x, y, weights: w, bandwidth: 0.02 });
     const x2 = x.map((v) => v * 0.5 + 0.25);
     await update(m, { x: x2 });
-    expect(uploads(m.writes)).toEqual(["xy:points", "xy:weights"]);
+    expect(uploads(m.writes)).toEqual(["positions", "positions", "xy:weights"]); // x, then y
     expect(await fieldOf(device, m.layer)).toEqual(await fullRepack(device, m.layer, x2, y, w));
   });
 });

@@ -1,7 +1,14 @@
 # Positions registry
 
-**Status:** design note, not started. Follows PR #95, where weights got a buffer of their own.
+**Status:** in progress. Follows PR #95, where weights got a buffer of their own.
 Placement, graph registration and f64 decided 2026-12-10 (below).
+
+| Slice | State |
+|---|---|
+| Registry, GPU extents, splats read `AxisView`s, `DensityLayer.positions` | done (`src/gpu/spatial/positions.ts`, `axisView.ts`) |
+| `TcmLayer` takes `positions` | next |
+| Graph `points` values register by lease | next |
+| `splatVolume` reads `AxisView`s | with the 3D layer ([`density-3d.md`](density-3d.md)) |
 
 **Decision.** Positions become a **strided view into GPU buffers**, one per axis, held in a
 **per-device registry** in core (`intraspatial/gpu/spatial/positions`). The registry uploads a typed
@@ -117,8 +124,9 @@ inputs, not the path for a dataset.
 
 ## Lifetime
 
-- A lease counts its users. The registry destroys a buffer it uploaded when the last lease is released
-  **and** no splat holding it is in flight, using the `retired` pattern `DensityLayer` uses now.
+- A lease counts its users. The registry destroys a buffer it uploaded when the last lease is
+  released, after any extent reduction in flight. A consumer releases only once the GPU work it
+  encoded from the lease has settled: `DensityLayer` retires leases as it retires buffers.
 - A caller's `GPUBuffer` is never destroyed by the registry.
 - State is kept per device in a `WeakMap`, like the kernels' state, so a remounted canvas with a new
   device starts clean.

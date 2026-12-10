@@ -27,6 +27,7 @@ import { rawBindGroup } from "../graph/residentBind";
 import { halfNarrower } from "../halfTexture";
 import { scratchTexture } from "../scratchTexture";
 import { typegpuComputePipeline } from "../typegpuPipeline";
+import { type AxisView, bindAxis, type PointSource, packedAxes } from "./axisView";
 import { splatDensityAtomic } from "./splatDensityAtomic";
 
 const SHADER = /* wgsl */ `
@@ -34,21 +35,20 @@ struct Uni {
   minX: f32, minY: f32,
   invSpanX: f32, invSpanY: f32,
   sigma: f32, radiusSigma: f32,
-  // Floats per point in \`pts\`: 3 for the host path (x, y, weight), 2 for the Tier-2 path,
-  // whose input is the graph's packed [x0,y0,x1,y1,...] points value bound directly. Reusing
-  // the two former pad slots keeps the uniform layout byte-identical.
-  stride: f32,
   defaultWeight: f32,
-  // 1: weights come from \`wts\` (one per point), not from \`pts\` — so a caller can change the
-  // weights without touching the positions.
-  separateWeights: f32,
-  pad0: f32, pad1: f32, pad2: f32,
+  // 1: each point's weight is read from \`W\`; 0: every point weighs \`defaultWeight\`.
+  hasWeights: u32,
+  // Per axis, where element 0 sits in its binding and how far apart points are, in f32 elements
+  // (\`axisView.ts\`). Packed [x, y] is (0, 2) and (1, 2); separate columns are (0, 1) each.
+  xo: u32, xs: u32, yo: u32, ys: u32,
+  wo: u32, ws: u32, pad0: u32, pad1: u32,
 };
 @group(0) @binding(0) var<uniform> U: Uni;
 // Read as bits: whether a value is finite is decided on its bits (finiteBits), which a compiler
 // assuming NaN never occurs cannot fold away the way it can \`w == w\`.
-@group(0) @binding(1) var<storage, read> pts: array<u32>;
-@group(0) @binding(2) var<storage, read> wts: array<u32>;
+@group(0) @binding(1) var<storage, read> X: array<u32>;
+@group(0) @binding(2) var<storage, read> W: array<u32>;
+@group(0) @binding(3) var<storage, read> Y: array<u32>;
 
 struct VSOut {
   @builtin(position) pos: vec4f,
@@ -62,18 +62,13 @@ fn finiteBits(b: u32) -> bool { return (b & 0x7f800000u) != 0x7f800000u; }
 // vertex index, so no vertex buffers are needed.
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
-  let base = u32(U.stride) * ii;
-  let bx = pts[base];
-  let by = pts[base + 1u];
-  // Stride 2 carries no per-point weight, so fall back to the uniform one. Branch rather than
-  // select(), which evaluates both arms — that would read pts[base + 2u] past the end of a
-  // tightly-sized stride-2 buffer on the last point. (Robust buffer access makes that defined
-  // rather than dangerous, but not reading it at all is clearer.)
+  let bx = X[U.xo + ii * U.xs];
+  let by = Y[U.yo + ii * U.ys];
+  // Branch rather than select(), which evaluates both arms: without weights, W is a 4-byte
+  // placeholder and must not be read.
   var wb = bitcast<u32>(U.defaultWeight);
-  if (U.separateWeights > 0.5) {
-    wb = wts[ii];
-  } else if (U.stride > 2.5) {
-    wb = pts[base + 2u];
+  if (U.hasWeights == 1u) {
+    wb = W[U.wo + ii * U.ws];
   }
   // One NaN would poison the kernel's whole footprint under additive blending: a non-finite weight
   // counts as 0, and so does a point with a non-finite coordinate.
@@ -344,7 +339,7 @@ export async function splatDensityGpu(xs: ArrayLike<number>, ys: ArrayLike<numbe
   }
   device.queue.writeBuffer(pbuf, 0, flat);
 
-  const rowFloats = renderToStaging(g, { buffer: pbuf, n, stride: 3, defaultWeight: 1 }, w, h, sigma, radiusSigma, bbox);
+  const rowFloats = renderToStaging(g, { n, ...packedAxes(pbuf, 3), defaultWeight: 1 }, w, h, sigma, radiusSigma, bbox);
 
   const padded = (await g.rbWrap!.read()) as ArrayLike<number>; // 256-byte-padded rows
   const data = new Float32Array(w * h);
@@ -354,17 +349,6 @@ export async function splatDensityGpu(xs: ArrayLike<number>, ys: ArrayLike<numbe
   }
 
   return { data, width: w, height: h, bbox };
-}
-
-/** Where the points live for one splat. `stride` is floats per point in `buffer`. */
-interface PointSource {
-  buffer: GPUBuffer;
-  n: number;
-  /** 3 = (x, y, weight); 2 = packed (x, y) with `defaultWeight` for all points. */
-  stride: 2 | 3;
-  defaultWeight: number;
-  /** One f32 weight per point, overriding both of the above's weights. */
-  weights?: GPUBuffer;
 }
 
 /** Additively render the points into the r32float target and copy it into the row-padded
@@ -409,21 +393,14 @@ function renderPoints(
   extent?: { width: number; height: number },
 ): void {
   const [minX, minY, maxX, maxY] = bbox;
-  const uni = new Float32Array([
-    minX,
-    minY,
-    1 / (maxX - minX || 1),
-    1 / (maxY - minY || 1),
-    sigma,
-    radiusSigma,
-    pts.stride,
-    pts.defaultWeight,
-    pts.weights ? 1 : 0,
-    0,
-    0,
-    0,
-  ]);
   const { device, pipeline } = g;
+  const who = "splatDensity";
+  const bx = bindAxis(device, pts.x, pts.n, who);
+  const by = bindAxis(device, pts.y, pts.n, who);
+  const bw = pts.w ? bindAxis(device, pts.w, pts.n, who) : undefined;
+  const uni = new ArrayBuffer(64);
+  new Float32Array(uni, 0, 7).set([minX, minY, 1 / (maxX - minX || 1), 1 / (maxY - minY || 1), sigma, radiusSigma, pts.defaultWeight]);
+  new Uint32Array(uni, 28, 9).set([bw ? 1 : 0, bx.offset, bx.stride, by.offset, by.stride, bw?.offset ?? 0, bw?.stride ?? 0, 0, 0]);
   if (!pipeline) {
     throw new Error(
       "splatDensity: this device lacks 'float32-blendable', which the render path needs " +
@@ -449,13 +426,15 @@ function renderPoints(
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: g.uniBuf } },
-        // n * stride floats, not the whole pooled buffer. `ensurePts` doubles on growth, so
-        // binding the buffer whole crosses maxStorageBufferBindingSize at ~5.6M points once a
-        // larger call has been through — and past it the draw silently splats nothing. This is
-        // the kernel MDV's note wants to point at 35M rows (420 MB), so it is on the path.
-        { binding: 1, resource: sized(pts.buffer, Math.max(1, pts.n) * pts.stride * 4) },
-        // Without separate weights the binding still needs a buffer; the shader never reads it.
-        { binding: 2, resource: pts.weights ? sized(pts.weights, Math.max(1, pts.n) * 4) : sized(pts.buffer, 4) },
+        // Each axis binds only the elements it reads (`bindAxis`), not the whole pooled buffer.
+        // `ensurePts` doubles on growth, so binding the buffer whole crosses
+        // maxStorageBufferBindingSize at ~5.6M points once a larger call has been through — and
+        // past it the draw silently splats nothing. This is the kernel MDV's note wants to point
+        // at 35M rows (420 MB), so it is on the path.
+        { binding: 1, resource: bx.binding },
+        // Without weights the binding still needs a buffer; the shader never reads it.
+        { binding: 2, resource: bw ? bw.binding : sized(pts.x.buffer, 4) },
+        { binding: 3, resource: by.binding },
       ],
     }),
   );
@@ -472,8 +451,9 @@ export interface ResidentSplatOptions {
    *  back, which is the transfer this whole path exists to avoid. Callers that want the
    *  points' own bounds compute them host-side (or, eventually, with a GPU reduction). */
   bbox: [number, number, number, number];
-  /** Floats per point in `points`: 2 = the graph's packed `[x, y, ...]`, every point weight 1
-   *  (the default); 3 = `[x, y, weight, ...]`. Honoured by `splatDensityResident`. */
+  /** Floats per point when `points` is one packed buffer: 2 = the graph's packed `[x, y, ...]`,
+   *  every point weight 1 (the default); 3 = `[x, y, weight, ...]`. Honoured by
+   *  `splatDensityResident`; ignored when `points` gives each axis its own view. */
   stride?: 2 | 3;
   /** The device `points` and the output live on. Default: the library's own (`getDevice()`). A
    *  renderer with its own device — a deck layer — passes it, and needs no `adoptDevice`. */
@@ -524,7 +504,7 @@ export async function splatDensityToTexture(points: GPUBuffer, n: number, target
   const accum = half ? ensureAccum(device, w, h) : target;
 
   const enc = device.createCommandEncoder({ label: "splatDensity:toTexture" });
-  renderPoints(g, enc, accum.createView(), { buffer: points, n, stride: 2, defaultWeight: 1 }, sigma, opts.radiusSigma ?? 4, opts.bbox, {
+  renderPoints(g, enc, accum.createView(), { n, ...packedAxes(points, 2), defaultWeight: 1 }, sigma, opts.radiusSigma ?? 4, opts.bbox, {
     width: w,
     height: h,
   });
@@ -547,28 +527,47 @@ function ensureAccum(device: GPUDevice, w: number, h: number): GPUTexture {
   });
 }
 
+/** The x and y of a point cloud, each read in place from its own view (`axisView.ts`): separate
+ *  columns, either order of an n×2 array, or a positions-registry lease. */
+export interface SplatAxes {
+  x: AxisView;
+  y: AxisView;
+}
+
 /** Tier-2 form (ADR-0017): splat a GPU-resident point cloud into a GPU-resident density grid,
  *  with no host transfer in either direction.
  *
- *  `points` is bound directly — no host repacking: the graph's packed `[x0,y0,x1,y1,...]` points
- *  value (every point weight 1), or `[x, y, weight, ...]` with `stride: 3`. `dst` is a
- *  caller-owned (leased) buffer of at least `width*height` f32. */
-export async function splatDensityResident(points: GPUBuffer, n: number, dst: GPUBuffer, opts: ResidentSplatOptions): Promise<void> {
+ *  `points` is bound directly — no host repacking: one packed buffer (the graph's
+ *  `[x0,y0,x1,y1,...]` points value, every point weight 1, or `[x, y, weight, ...]` with
+ *  `stride: 3`), or a view per axis. `dst` is a caller-owned (leased) buffer of at least
+ *  `width*height` f32. */
+export async function splatDensityResident(
+  points: GPUBuffer | SplatAxes,
+  n: number,
+  dst: GPUBuffer,
+  opts: ResidentSplatOptions,
+): Promise<void> {
   const { width: w, height: h, sigma } = opts;
   if (w <= 0 || h <= 0) throw new Error("splatDensity: width/height must be > 0");
   if (sigma <= 0) throw new Error("splatDensity: sigma must be > 0");
   const dev = opts.device ?? (await getDevice());
+  const axes = "x" in points ? { x: points.x, y: points.y } : packedAxes(points, opts.stride ?? 2);
+  const src: PointSource = {
+    n,
+    x: axes.x,
+    y: axes.y,
+    w: opts.weights ? { buffer: opts.weights, offset: 0, stride: 1 } : "w" in axes ? axes.w : undefined,
+    defaultWeight: 1,
+  };
   if (opts.accumulate === "atomic" || !dev.features.has("float32-blendable")) {
     // No float blending on this device (support varies by platform and GPU): the compute path, same output layout.
-    await splatDensityAtomic(dev, points, n, dst, {
+    await splatDensityAtomic(dev, src, dst, {
       width: w,
       height: h,
       sigma,
       radiusSigma: opts.radiusSigma ?? 4,
       bbox: opts.bbox,
-      stride: opts.stride ?? 2,
       maxWeight: opts.maxWeight ?? 1,
-      weights: opts.weights,
     });
     return;
   }
@@ -601,15 +600,7 @@ export async function splatDensityResident(points: GPUBuffer, n: number, dst: GP
   // failed, so with one labelled encoder per step, a failure names the step — splat, copy or
   // de-pad — rather than all three at once. Cheap: two more encoders per splat, not per frame.
   const splatEnc = device.createCommandEncoder({ label: "splatDensity:resident" });
-  renderPoints(
-    g,
-    splatEnc,
-    target.createView(),
-    { buffer: points, n, stride: opts.stride ?? 2, defaultWeight: 1, weights: opts.weights },
-    sigma,
-    radiusSigma,
-    opts.bbox,
-  );
+  renderPoints(g, splatEnc, target.createView(), src, sigma, radiusSigma, opts.bbox);
   const copyEnc = device.createCommandEncoder({ label: "splatDensity:copy" });
   copyEnc.copyTextureToBuffer({ texture: target }, { buffer: g.rbRaw!, bytesPerRow: g.bytesPerRow }, { width: w, height: h });
   // Strip the 256-byte row padding on-device, straight into the caller's buffer.
