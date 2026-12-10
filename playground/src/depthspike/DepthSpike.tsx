@@ -1,4 +1,4 @@
-// SPIKE (throwaway, for docs/volume-compositor.md): can a pass of ours sample the depth that deck's
+// SPIKE (throwaway, for ADR-0025): can a pass of ours sample the depth that deck's
 // opaque layers wrote, on the page's one WebGPU device? Three routes, one Deck each (remounted on
 // switch), the same depth-writing `ParticleLayer` spheres in all of them:
 //

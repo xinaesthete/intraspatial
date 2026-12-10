@@ -36,3 +36,12 @@ export {
   SHAPE_FLOATS,
   type TubeProfile,
 } from "./tubeProfile";
+export {
+  type CompositorLevel,
+  type CompositorOptions,
+  type CompositorTarget,
+  type CompositorView,
+  compositeAfterDeck,
+  type DenseFieldSource,
+  VolumeCompositor,
+} from "./VolumeCompositor";

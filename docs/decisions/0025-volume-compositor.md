@@ -1,8 +1,13 @@
-# Volume compositor
+# ADR-0025 — Volume compositor: translucent volumes composited after deck
 
-**Status:** design note, 2026-12-10. Not started; the shape is for review. Not an ADR.
+Status: **accepted** (2026-12-10; agreed after the depth spike, promoted from a design note the day
+phase 1 started).
+Implementation: phase 1 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
+`compositeAfterDeck`), `packages/deck/src/compositorWgsl.ts` (the march),
+`VolumeCompositor.gpu.test.ts`; playground hook `playground/src/deck/useVolumeCompositor.ts`, used by
+`density3d.html` ("Surfaces: translucent shells"). Spike: `playground/depthspike.html`.
 
-**Decision (proposed).** Composite after deck, not inside it. Deck draws as it does now. Opaque
+**Decision.** Composite after deck, not inside it. Deck draws as it does now. Opaque
 layers write the canvas depth, and a pass of ours then reads that depth on the same device. That
 pass is one front-to-back march over every volumetric source, and it ends each ray at the opaque
 depth. Do not use deck Effects on WebGPU. The spike below supports this.
@@ -28,6 +33,7 @@ Constraints that follow:
 | `depth24plus` cannot be copied to a buffer | For picking, the compositor writes its own `r32float` depth and reads one texel at the cursor. |
 | A `Deck` with several views shares one canvas depth | March per viewport, inside its rectangle, with that viewport's matrices. |
 | Reusing one layer instance in a remounted Deck carries the old Deck's destroyed buffers | A spike bug that cost time. Make new layer instances per Deck. |
+| deck places a viewport bottom-up, as for WebGL (`passes/layers-pass.js:362-374`, `getGLViewport`), and hands that to WebGPU's top-down `setViewport` unchanged | The march takes the same rectangle, `[x·r, H − (y + h)·r, w·r, h·r]`, or its shells sit a pixel off deck's surfaces (seen with fractional CSS sizes). For a view not at the top of the canvas, deck's rectangle is mirrored; matching it keeps the march on whatever deck drew |
 
 Keep C in reserve for an offscreen target (HDR, or one Deck feeding several outputs). B needs
 nothing private.
@@ -76,18 +82,44 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 
 ## Phases
 
-| Phase | Builds | Done when |
-|---|---|---|
-| 1. Several dense fields | the after-deck pass and the march over N dense sources, iso mode with several levels, ending at the canvas depth | 3D density shows 2–4 genes, or nested levels of one gene, in one view, translucent and correctly hidden by spheres |
-| 2. Depth route | `r32float` depth, readback at the cursor, picking and pivot, multi-view viewports | clicking a translucent surface gives its world point; orbit turns about it |
-| 3. Atlas source | port the three.js brick atlas + page table into the march, with N channels and emission/absorption | an OME-Zarr volume and a density field in the same march, on deck |
-| 4. K-fragment buffer | the translucent-geometry path for trail layers | trails seen through and inside volumes in the right order |
+| Phase | Builds | Done when | Status |
+|---|---|---|---|
+| 1. Several dense fields | the after-deck pass and the march over N dense sources, iso mode with several levels, ending at the canvas depth | 3D density shows 2–4 genes, or nested levels of one gene, in one view, translucent and correctly hidden by spheres | **built** (below) |
+| 2. Depth route | `r32float` depth, readback at the cursor, picking and pivot | clicking a translucent surface gives its world point; orbit turns about it | not started |
+| 3. Atlas source | port the three.js brick atlas + page table into the march, with N channels and emission/absorption | an OME-Zarr volume and a density field in the same march, on deck | not started |
+| 4. K-fragment buffer | the translucent-geometry path for trail layers | trails seen through and inside volumes in the right order | not started |
+
+### Phase 1 as built
+
+| Piece | What it does |
+|---|---|
+| `VolumeCompositor.draw(target, views, sources)` | raw WebGPU, on the fields' own device: one fragment pass per view, scissored to its rectangle, blended (premultiplied) over `target.color`, each line of sight ended by `target.depth` |
+| Sources | up to **4** dense f32 fields (one storage binding each), each with its own box, and up to **8** levels across them, each with a colour and an opacity |
+| March | half a voxel of the finest field crossed. At each step every field is sampled; a level crossed since the last step is a shell, and shells met in one step are taken nearest first. Outside its box a field is 0, so box faces close cut shells. Lit from the viewer, two-sided |
+| `compositeAfterDeck` | for `onAfterRender`: the canvas's colour and depth, deck's viewports and their rectangles (above) |
+| `useVolumeCompositor` (playground) | the compositor per device, and a `deck.redraw` when the sources change (deck cannot see them) |
+
+Checked:
+- **GPU test** (Dawn): an orthographic view through a radial field. It checks the opacity of one and
+  of two walls, the line ending at the depth (between the walls, behind, in front), nested levels,
+  two fields met in order, and a view's rectangle. Breaking the depth cut fails it.
+- **Camera agreement on the page:** the compositor was drawn over the opaque `IsoSurfaceLayer`s at
+  the same field. At 1.02× the level its shells sit hidden inside the opaque surfaces everywhere, and
+  at 0.98× they cover them exactly. Before the viewport fix, 1.02× showed a band along every lower
+  edge.
+
+Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
+it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out and no frame-cost
+measurement yet. The march uses deck's `viewProjectionMatrix` directly, so it is right for views
+whose common space is the layers' coordinates (OrbitView, default coordinate system), not for
+geospatial ones.
 
 ## Open questions
 
 | Question | Leaning |
 |---|---|
-| Where the compositor lives | a `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender` (a hook in the playground), with sources registered by id. Not a deck layer, since it can't be one (above) |
-| Camera for the march | deck's `Viewport` matrices, inverted; check that they reproduce `IsoSurfaceLayer`'s depth exactly (not yet tested) |
+| Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
+| Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
+| Frame cost | to measure (`useGpuFrameCost`) before phase 3 adds atlas lookups |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | deck's picking pass does not see the compositor; picking volumes goes through phase 2's depth |

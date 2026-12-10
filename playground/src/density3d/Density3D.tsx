@@ -4,12 +4,17 @@
 // The molecules of the window are put on the device once. Each gene's field is the same points with
 // a weight per point (1 for that gene's molecules, 0 for the rest), which is also how a density of
 // cell expression would be asked for: cell centres, weighted by a gene's expression.
+//
+// Surfaces are drawn one of two ways: opaque, one `IsoSurfaceLayer` per gene, or translucent, as
+// shells laid over deck's picture by the volume compositor (`useVolumeCompositor`), which can nest
+// several levels per gene and see one gene's surfaces through another's.
 
 import { type Layer, OrbitView, type OrbitViewState } from "@deck.gl/core";
 import DeckGL from "@deck.gl/react";
 import {
   anchorUnder,
   type Color,
+  type DenseFieldSource,
   IsoSurfaceLayer,
   nearestPoint,
   ParticleLayer,
@@ -20,6 +25,7 @@ import { useCallback, useMemo, useState } from "react";
 import { type PointsTile, pointFraction, type Rect } from "../../../src/datasource/points";
 import { listPointsElements } from "../datasource/pointsTileLoader";
 import { GLOBAL_DEVICE_PROPS, useGlobalDevice } from "../deck/useGlobalDevice";
+import { useVolumeCompositor } from "../deck/useVolumeCompositor";
 import { useSettled } from "../hooks/useAsync";
 import { usePointsSource, usePointsTiles, useSpatialData } from "../hooks/useSpatialData";
 import { StoreInput } from "../modes/PageControls";
@@ -45,6 +51,9 @@ const PICK_MAX = 30_000;
 /** Depth for the third dimension; quality to filter on, where the element has it. */
 const POINTS_OPTIONS = { columns: ["qv"], depth: true };
 const VIEW = new OrbitView({ id: "orbit", orbitAxis: "Z", fovy: 35 });
+/** Translucent shells per gene: at the level, then denser by these factors, each more opaque. */
+const SHELL_FACTORS = [1, 2, 4] as const;
+const SHELL_OPACITY = [0.3, 0.45, 0.65] as const;
 
 interface Cloud {
   readonly n: number;
@@ -211,6 +220,8 @@ export function Density3D() {
   const [relative, setRelative] = useState(4);
   const [absolute, setAbsolute] = useState(1);
   const [showDots, setShowDots] = useState(true);
+  const [look, setLook] = useState<"translucent" | "opaque">("translucent");
+  const [shells, setShells] = useState(2);
 
   const sd = useSpatialData(storeUrl);
   const pointsNames = useMemo(() => (sd.value ? listPointsElements(sd.value) : []), [sd.value]);
@@ -330,9 +341,23 @@ export function Density3D() {
     setView((v) => ({ ...v, now: next as OrbitViewState }));
   }, []);
 
-  const layers: Layer[] = [];
   const fields = density.value;
-  if (fields) {
+  const volumes = useMemo((): DenseFieldSource[] => {
+    if (!fields || look !== "translucent") return [];
+    return fields.fields.flatMap((field, slot) => {
+      if (!field) return [];
+      const [r, g, b] = SLOT_COLOURS[slot]!;
+      const levels = SHELL_FACTORS.slice(0, shells).flatMap((f, i) => {
+        const value = levelOf(fields.tag[slot] ?? null, levelMode === "relative" ? { relative: relative * f } : { absolute: absolute * f });
+        return Number.isFinite(value) ? [{ value, color: [r, g, b, Math.round(SHELL_OPACITY[i]! * 255)] as Color }] : [];
+      });
+      return [{ field, ...fields.box, levels }];
+    });
+  }, [fields, look, shells, levelMode, relative, absolute]);
+  const { ref: deckRef, onAfterRender } = useVolumeCompositor(device, volumes);
+
+  const layers: Layer[] = [];
+  if (fields && look === "opaque") {
     const maxSteps = Math.ceil(2 * Math.hypot(...fields.box.dims)) + 8;
     fields.fields.forEach((field, slot) => {
       if (!field) return;
@@ -471,6 +496,25 @@ export function Density3D() {
               onChange={setAbsolute}
             />
           )}
+          <label>
+            Surfaces
+            <select value={look} onChange={(e) => setLook(e.target.value as typeof look)}>
+              <option value="translucent">translucent shells (volume compositor)</option>
+              <option value="opaque">opaque, one per gene</option>
+            </select>
+          </label>
+          {look === "translucent" && (
+            <label>
+              Shells per gene
+              <select value={shells} onChange={(e) => setShells(Number(e.target.value))}>
+                {SHELL_FACTORS.map((f, i) => (
+                  <option key={f} value={i + 1}>
+                    {i === 0 ? "1: at the level" : `${i + 1}: also at ${SHELL_FACTORS.slice(1, i + 1).join("× and ")}× the level`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <Range
             label={`Reach of a molecule: ${radius.toFixed(1)} units`}
             value={radius}
@@ -531,6 +575,8 @@ export function Density3D() {
               controller={controller}
               layers={layers}
               deviceProps={GLOBAL_DEVICE_PROPS}
+              ref={deckRef}
+              onAfterRender={onAfterRender}
             />
             <div className="view-status">
               {device ? "WebGPU" : status}

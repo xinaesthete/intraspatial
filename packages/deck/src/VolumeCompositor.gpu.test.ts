@@ -1,0 +1,155 @@
+// The volume compositor's march, drawn on Dawn into a small target over a depth texture cleared to a
+// chosen depth. The view is orthographic, so a pixel's line of sight is a straight line along z and
+// what it should meet is known exactly: a radial field around the origin, whose levels are spheres.
+import { getDevice, readBackBytes } from "../../../src/gpu/device";
+import { describe, expect, it } from "vite-plus/test";
+import { type CompositorView, type DenseFieldSource, VolumeCompositor } from "./VolumeCompositor";
+
+const SIZE = 64;
+const N = 32;
+/** World x, y in [-1, 1] fill the target; world z = +2 is the near plane and -2 the far one. */
+const ORTHO = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.5, 0, 0, 0, 0, 1];
+const WHOLE: CompositorView = { viewProjectionMatrix: ORTHO, rect: [0, 0, SIZE, SIZE] };
+/** deck's depth for world z: WebGL clip z (here -z / 2) mapped to 0..1. */
+const depthAt = (z: number) => (-z / 2 + 1) / 2;
+
+/** 1 − r / 0.9 at each voxel centre, 0 beyond: level v is a sphere of radius 0.9 (1 − v). */
+async function radialField(device: GPUDevice): Promise<GPUBuffer> {
+  const data = new Float32Array(N * N * N);
+  const voxel = 2 / N;
+  for (let z = 0; z < N; z++)
+    for (let y = 0; y < N; y++)
+      for (let x = 0; x < N; x++) {
+        const c = (i: number) => -1 + (i + 0.5) * voxel;
+        data[x + N * (y + N * z)] = Math.max(0, 1 - Math.hypot(c(x), c(y), c(z)) / 0.9);
+      }
+  const buffer = device.createBuffer({
+    label: "test:compositor:field",
+    size: data.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(buffer, 0, data);
+  return buffer;
+}
+
+const source = (field: GPUBuffer, levels: DenseFieldSource["levels"]): DenseFieldSource => ({
+  field,
+  dims: [N, N, N],
+  origin: [-1, -1, -1],
+  voxel: 2 / N,
+  levels,
+});
+
+/** Draws the sources over a cleared target, with deck's depth cleared to `depth`; RGBA bytes back. */
+async function composite(sources: DenseFieldSource[], depth = 1, views: CompositorView[] = [WHOLE]): Promise<Uint8Array> {
+  const device = await getDevice();
+  const color = device.createTexture({
+    label: "test:compositor:color",
+    size: [SIZE, SIZE],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const depthTexture = device.createTexture({
+    label: "test:compositor:depth",
+    size: [SIZE, SIZE],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const clear = device.createCommandEncoder();
+  clear
+    .beginRenderPass({
+      colorAttachments: [{ view: color.createView(), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" }],
+      depthStencilAttachment: { view: depthTexture.createView(), depthLoadOp: "clear", depthClearValue: depth, depthStoreOp: "store" },
+    })
+    .end();
+  device.queue.submit([clear.finish()]);
+
+  const compositor = new VolumeCompositor(device);
+  compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0 });
+
+  const bytesPerRow = SIZE * 4;
+  const out = device.createBuffer({
+    label: "test:compositor:out",
+    size: bytesPerRow * SIZE,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  });
+  const copy = device.createCommandEncoder();
+  copy.copyTextureToBuffer({ texture: color }, { buffer: out, bytesPerRow }, [SIZE, SIZE]);
+  device.queue.submit([copy.finish()]);
+  const bytes = new Uint8Array(await readBackBytes(device, "test:compositor", out, 0, bytesPerRow * SIZE));
+  compositor.destroy();
+  color.destroy();
+  depthTexture.destroy();
+  out.destroy();
+  return bytes;
+}
+
+const pixel = (bytes: Uint8Array, x: number, y: number) => Array.from(bytes.subarray((y * SIZE + x) * 4, (y * SIZE + x) * 4 + 4));
+/** Opacity after `n` shells of opacity `a`. */
+const shells = (n: number, a = 0.5) => Math.round((1 - (1 - a) ** n) * 255);
+const RED = [255, 0, 0, 128] as const;
+const BLUE = [0, 0, 255, 128] as const;
+
+describe("VolumeCompositor", () => {
+  it("lays both walls of a shell over the centre, and nothing past the field", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const bytes = await composite([source(field, [{ value: 0.5, color: RED }])]);
+    const centre = pixel(bytes, SIZE / 2, SIZE / 2);
+    // Two shells of opacity 128/255, premultiplied red.
+    expect(Math.abs(centre[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
+    expect(Math.abs(centre[0]! - centre[3]!)).toBeLessThanOrEqual(2);
+    expect(pixel(bytes, 2, 2)).toEqual([0, 0, 0, 0]);
+    field.destroy();
+  });
+
+  it("ends each line of sight at deck's depth", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const levels = [{ value: 0.5, color: RED }];
+    // The shell's walls are at z = ±0.45 on the centre line.
+    const [between, behind, before] = await Promise.all([
+      composite([source(field, levels)], depthAt(0)),
+      composite([source(field, levels)], depthAt(-0.6)),
+      composite([source(field, levels)], depthAt(0.6)),
+    ]);
+    const alpha = (bytes: Uint8Array) => pixel(bytes, SIZE / 2, SIZE / 2)[3]!;
+    expect(Math.abs(alpha(between) - shells(1, 128 / 255))).toBeLessThanOrEqual(2);
+    expect(Math.abs(alpha(behind) - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
+    expect(alpha(before)).toBe(0);
+    field.destroy();
+  });
+
+  it("nests several levels and several fields in one march", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const nested = await composite([
+      source(field, [
+        { value: 0.25, color: RED },
+        { value: 0.75, color: RED },
+      ]),
+    ]);
+    expect(Math.abs(pixel(nested, SIZE / 2, SIZE / 2)[3]! - shells(4, 128 / 255))).toBeLessThanOrEqual(3);
+    // At x = 0.5 the inner sphere (radius 0.225) is missed and the outer one (0.675) is not.
+    const atHalf = pixel(nested, (SIZE * 3) / 4, SIZE / 2)[3]!;
+    expect(Math.abs(atHalf - shells(2, 128 / 255))).toBeLessThanOrEqual(3);
+
+    // Red's inner shell inside blue's outer one: blue is met first, on both sides of the centre.
+    const two = await composite([source(field, [{ value: 0.75, color: RED }]), source(field, [{ value: 0.25, color: BLUE }])]);
+    const [r, , b, a] = pixel(two, SIZE / 2, SIZE / 2);
+    expect(Math.abs(a! - shells(4, 128 / 255))).toBeLessThanOrEqual(3);
+    expect(b!).toBeGreaterThan(r!);
+    field.destroy();
+  });
+
+  it("draws each view inside its own rectangle", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const left: CompositorView = { viewProjectionMatrix: ORTHO, rect: [0, 0, SIZE / 2, SIZE] };
+    const bytes = await composite([source(field, [{ value: 0.5, color: RED }])], 1, [left]);
+    // The left half's centre sees the sphere's centre; the right half is untouched.
+    expect(Math.abs(pixel(bytes, SIZE / 4, SIZE / 2)[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
+    expect(pixel(bytes, (SIZE * 3) / 4, SIZE / 2)).toEqual([0, 0, 0, 0]);
+    field.destroy();
+  });
+});
