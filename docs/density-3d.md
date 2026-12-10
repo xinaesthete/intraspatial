@@ -39,6 +39,16 @@ The two layers share the points and differ in everything after them:
 | The layer | registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
 | Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
 
+## Related 3D work to pick up
+
+Separate pieces of work, each needing its own note. Listed here because the 3D layer meets each one.
+
+| Work | Today | Where it meets this layer |
+|---|---|---|
+| 3D transparency | direction only (volume compositor: one front-to-back march over all volumes, K-fragment buffer for translucent geometry); not agreed | several density levels at once; density mixed with imagery |
+| Volume renderer in deck, more channels | three.js only (`playground/src/datasource/volumeRenderer.ts`) | a volume source beside density in the same march |
+| Scene editor in deck (revisit) | three.js playground (`multiImageScene.ts`; see [serial sections](serial-section-alignment-and-multi-viewport.md)) | placing volumes and serial sections in one 3D scene |
+
 ## Shared with the 2D layer
 
 The registry and its extents (`extent3` here), weights as their own buffer (typed or `GPUBuffer`,
