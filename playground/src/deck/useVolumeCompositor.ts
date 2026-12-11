@@ -18,9 +18,9 @@ import {
   type CompositorOptions,
   type CompositorPoint,
   compositeAfterDeck,
-  type DenseFieldSource,
   readPointAfterDeck,
   VolumeCompositor,
+  type VolumeSource,
 } from "@intraspatial/deck";
 import type { Device } from "@luma.gl/core";
 import { type PointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
@@ -47,7 +47,7 @@ export interface VolumeCompositorHandle {
 
 export function useVolumeCompositor(
   device: GPUDevice | null,
-  sources: readonly DenseFieldSource[],
+  sources: readonly VolumeSource[],
   options?: CompositorOptions,
   /** The resolution while the view moves; 1 turns the preview off. */
   preview = 0.5,

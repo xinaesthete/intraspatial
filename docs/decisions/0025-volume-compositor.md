@@ -2,10 +2,11 @@
 
 Status: **accepted** (2026-12-10; agreed after the depth spike, promoted from a design note the day
 phase 1 started).
-Implementation: phases 1 and 2 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
+Implementation: phases 1–3 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
 `compositeAfterDeck`, `readPointAfterDeck`), `packages/deck/src/compositorWgsl.ts` (the march),
-`VolumeCompositor.gpu.test.ts`; playground hook `playground/src/deck/useVolumeCompositor.ts`, used by
-`density3d.html` ("Surfaces: translucent shells"). Spike: `playground/depthspike.html`.
+`packages/deck/src/BrickAtlas.ts`, `VolumeCompositor.gpu.test.ts`; playground hook
+`playground/src/deck/useVolumeCompositor.ts`, used by `density3d.html` ("Surfaces: translucent
+shells") and `imagevolume.html` (an OME-Zarr image with a field's shells). Spike: `playground/depthspike.html`.
 
 **Decision.** Composite after deck, not inside it. Deck draws as it does now. Opaque
 layers write the canvas depth, and a pass of ours then reads that depth on the same device. That
@@ -52,7 +53,7 @@ Every source has a world→box transform, a sampler and a mode.
 |---|---|---|---|
 | Dense field (`splatVolume`, metaballs) | f32 storage buffer, trilinear in WGSL (what `IsoSurfaceLayer` samples now) | 1 | 1 |
 | Several densities at once (category slots, see [3D density](density-3d.md)) | one `vec4` per voxel | ≤ 4 | 1 |
-| Imagery volume (OME-Zarr) | brick atlas + page table, ported from `playground/src/datasource/volumeRenderer.ts` (three.js, R8, one channel) | N, one colour and transfer function each | 3 |
+| Imagery volume (OME-Zarr) | brick atlas + page table, ported from `playground/src/datasource/volumeRenderer.ts` (three.js, R8, one channel) | ≤ 4, one colour and window each | 3 (built) |
 | Brick-atlas density (large or sparse fields) | same as imagery | ≤ 4 | later |
 
 The atlas + page table is the common form; a dense grid is the atlas with one brick.
@@ -86,7 +87,7 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 |---|---|---|---|
 | 1. Several dense fields | the after-deck pass and the march over N dense sources, iso mode with several levels, ending at the canvas depth | 3D density shows 2–4 genes, or nested levels of one gene, in one view, translucent and correctly hidden by spheres | **built** (below) |
 | 2. Depth route | point texture, readback at the cursor, picking and pivot | clicking a translucent surface gives its world point; orbit turns about it | **built** (below) |
-| 3. Atlas source | port the three.js brick atlas + page table into the march, with N channels and emission/absorption | an OME-Zarr volume and a density field in the same march, on deck | not started |
+| 3. Atlas source | port the three.js brick atlas + page table into the march, with N channels and emission/absorption | an OME-Zarr volume and a density field in the same march, on deck | **built** (below) |
 | 4. K-fragment buffer | the translucent-geometry path for trail layers | trails seen through and inside volumes in the right order | not started |
 
 ### Phase 1 as built
@@ -148,6 +149,44 @@ Checked:
   A unit test drives a `panstart` through it; on the page, the point under the press stayed on its
   pixel (to 0.3 px) through a 16° turn.
 
+### Phase 3 as built
+
+| Piece | What it does |
+|---|---|
+| `BrickAtlas(device, layout)` | one image's bricks on the device: a 3D texture of slots (`r16float`, `rg16float` or `rgba16float` by channel count), a page table (`rgba8uint`, one texel per level-0 brick: slot and level + 1) and each slot's highest value per channel (`rgba32float`). `put(id, data, extent)` converts to f16 on the host and pads short bricks by repeating the edge. `show(ids)` draws each brick as itself or its nearest held ancestor; the coarsest level is never evicted, other bricks least recently shown first |
+| Level mapping | level L's voxel is 2^L of level 0's on every axis, so brick (L, x, y, z) covers level-0 bricks x·2^L … (x + 1)·2^L − 1. Unlike the three.js renderer, bricks are not stretched to a full brick at the volume's edge, so the mapping is exact at every level |
+| `ImageVolumeSource` | `{ atlas, origin, voxel (per axis), channels: { window, color, opacity }[] }`, passed among the sources. At most one per draw |
+| March | per step: the page table names the brick, the atlas is sampled within it (clamped half a voxel inside: no apron, so faint seams). Each channel's opacity per unit length is `opacity × clamp((v − low) / (high − low))`; their colours mix by opacity, and a step of length dt absorbs `1 − exp(−σ·dt)`. Glow is laid after the shells of the same step. Steps of half a voxel of the finest level drawn |
+| Skipping | a page-table cell is dark if nothing is drawn there or its brick's highest values are all at or below the low ends; the line jumps it like an empty brick of a field |
+| Point texture | w = 9 where the glow first makes the pixel half opaque before any shell: `readPoint` returns `{ position, cloud: { source } }` |
+| Page (`imagevolume.html`, prototype) | Punch1 (3101×2376×6822, 2 channels, HTJ2K) streamed as 64×64×32 bricks cut from the store's 512×512×32 chunks (the last six decoded chunks kept per channel). `selectWithinBudget` over the bricks, budget the atlas's 256 slots (128 MiB) less the coarsest level, nearest first through `LoadScheduler`. The shells are channel 1's coarsest level, resampled on the GPU onto cubes and softened. `PivotOrbitController` turns about the point under the pointer |
+
+Checked:
+- **GPU tests:** two channels glowing through a uniform image (opacity `1 − exp(−1.5)`, colour split 2:1)
+  and ended at deck's depth; each brick read from its own slot, with level 1 standing in (values that
+  vary across the brick, so the level's scale is checked); a bright brick among dark ones with
+  skipping on; a field's shells inside the glow, and the readback giving the shell or the cloud,
+  whichever is met first. Mutations caught: ignoring the level's scale, never glowing (skipping
+  everything), no cloud readback, no image span, no ancestor fallback, swapped channel colours.
+- **On the page:** Punch1 streams in at level 4 for the whole column (168 bricks) and level 3 when
+  zoomed in; the shells show inside the glow. Clicking on the page was not checked (the pane lost
+  its WebGPU adapter); the readback is covered by the GPU test.
+- **Frame cost** (Dawn; one 1022×1378 perspective view of a Punch1-shaped image at level 4, 168
+  bricks, two channels, and a 138×75×304 field with 2 levels). Stepping by level 0's voxel first
+  cost 191 ms for the image alone, capped at 1024 steps per pixel; stepping by the finest level
+  drawn:
+
+  | | full | preview at 0.5 |
+  |---|---|---|
+  | field alone | 35 ms | |
+  | image alone | 53 ms | |
+  | both | 102 ms | 34 ms |
+
+Known limits of phase 3: one image per draw, four channels; no apron, so brick faces can show as
+faint seams; the step is the finest drawn level's everywhere along the line, not adaptive; the
+page table is rebuilt and uploaded whole on any change (1.6 MB for Punch1); 128 MiB of atlas holds
+level 4 of the whole column, so finer levels arrive only when zoomed in.
+
 Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
 it; `IsoSurfaceLayer`'s refinement is not ported). A full frame still
 costs about 20 ms on that view. Fields are held as f16 in the textures, and filtering weights are
@@ -161,6 +200,6 @@ geospatial ones.
 |---|---|
 | Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
-| Frame cost | measured (above); the preview covers moving the view. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
+| Frame cost | measured (above); the preview covers moving the view. With an image, 100 ms full frames are too slow to leave: an adaptive step (by the level of the brick at the point) is the next lever. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | settled: deck's picking pass does not see the compositor; picking volumes goes through phase 2's point texture |

@@ -3,7 +3,16 @@
 // what it should meet is known exactly: a radial field around the origin, whose levels are spheres.
 import { getDevice, readBackBytes } from "../../../src/gpu/device";
 import { describe, expect, it } from "vite-plus/test";
-import { type CompositorPoint, type CompositorView, type DenseFieldSource, VolumeCompositor } from "./VolumeCompositor";
+import { BrickAtlas, type BrickId } from "./BrickAtlas";
+import {
+  type CompositorPoint,
+  type CompositorView,
+  type DenseFieldSource,
+  type ImageChannel,
+  type ImageVolumeSource,
+  VolumeCompositor,
+  type VolumeSource,
+} from "./VolumeCompositor";
 
 const SIZE = 64;
 const N = 32;
@@ -54,7 +63,7 @@ const source = (field: GPUBuffer, levels: DenseFieldSource["levels"]): DenseFiel
 
 /** Draws the sources over a cleared target, with deck's depth cleared to `depth`; RGBA bytes back. */
 async function composite(
-  sources: DenseFieldSource[],
+  sources: VolumeSource[],
   depth = 1,
   views: CompositorView[] = [WHOLE],
   resolution = 1,
@@ -109,6 +118,38 @@ const pixel = (bytes: Uint8Array, x: number, y: number) => Array.from(bytes.suba
 const shells = (n: number, a = 0.5) => Math.round((1 - (1 - a) ** n) * 255);
 const RED = [255, 0, 0, 128] as const;
 const BLUE = [0, 0, 255, 128] as const;
+
+/** An image over the same [-1, 1]³ as the fields: level 0 is N³ voxels in 8³ bricks (4³ of them), level
+ *  1 is half as fine (2³ bricks). Each brick filled with one value per channel, or one per voxel of
+ *  its level along x. */
+function imageAtlas(device: GPUDevice, channels: number, bricks: [BrickId, number[] | ((x: number) => number)][]): BrickAtlas {
+  const atlas = new BrickAtlas(device, { dims: [N, N, N], levels: 2, brick: [8, 8, 8], channels, slots: [4, 4, 5] });
+  for (const [id, values] of bricks) {
+    const data = new Float32Array(512 * channels);
+    for (let i = 0; i < data.length; i++)
+      data[i] = typeof values === "function" ? values(id.x * 8 + ((i / channels) % 8)) : values[i % channels]!;
+    expect(atlas.put(id, data, [8, 8, 8])).toBe(true);
+  }
+  return atlas;
+}
+
+/** Every brick of a level: 4³ at level 0, 2³ at level 1. */
+function everyBrick(level: number): BrickId[] {
+  const n = 4 >> level;
+  const ids: BrickId[] = [];
+  for (let z = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) ids.push({ level, x, y, z });
+  return ids;
+}
+
+const image = (atlas: BrickAtlas, channels: ImageChannel[]): ImageVolumeSource => ({
+  atlas,
+  origin: [-1, -1, -1],
+  voxel: [2 / N, 2 / N, 2 / N],
+  channels,
+});
+
+/** Opacity of a length of full glow. */
+const glow = (opacityTimesLength: number) => Math.round((1 - Math.exp(-opacityTimesLength)) * 255);
 
 describe("VolumeCompositor", () => {
   it("lays both walls of a shell over the centre, and nothing past the field", async () => {
@@ -279,6 +320,97 @@ describe("VolumeCompositor", () => {
     const [preview] = await read(1, 0.5, [[32, 32]]);
     expect(preview?.shell).toEqual({ source: 1, level: 0 });
     expect(Math.abs(preview!.position[2] - 0.675)).toBeLessThan(0.04);
+    field.destroy();
+  });
+
+  it("glows and absorbs through an image, each channel in its colour, up to deck's depth", async () => {
+    const device = await getDevice();
+    // Channel 0 at 1 and channel 1 at 0.5 everywhere, both windowed 0..1.
+    const atlas = imageAtlas(
+      device,
+      2,
+      everyBrick(1).map((id) => [id, [1, 0.5]]),
+    );
+    atlas.show(everyBrick(1));
+    const channels: ImageChannel[] = [
+      { window: [0, 1], color: [255, 0, 0], opacity: 0.5 },
+      { window: [0, 1], color: [0, 0, 255], opacity: 0.5 },
+    ];
+    // Through all 2 units: opacity 0.5 + 0.25 per unit, red twice as strong as blue.
+    const [whole, half] = await Promise.all([composite([image(atlas, channels)]), composite([image(atlas, channels)], depthAt(0))]);
+    const centre = pixel(whole, 32, 32);
+    expect(Math.abs(centre[3]! - glow(1.5))).toBeLessThanOrEqual(2);
+    expect(Math.abs(centre[0]! - Math.round((glow(1.5) * 2) / 3))).toBeLessThanOrEqual(2);
+    expect(Math.abs(centre[2]! - Math.round(glow(1.5) / 3))).toBeLessThanOrEqual(2);
+    expect(Math.abs(pixel(half, 32, 32)[3]! - glow(0.75))).toBeLessThanOrEqual(2);
+    atlas.destroy();
+  });
+
+  it("draws each brick from its own slot, and a held ancestor where the brick is not yet held", async () => {
+    const device = await getDevice();
+    // Level 1 rising along x, from 1/32 at its first voxel to 31/32 at its last (16 of them); the
+    // column of level-0 bricks (1, 1, z) at 0.5, and (2, 1, z) at 1.
+    const column = (x: number, value: number): [BrickId, number[]][] => [0, 1, 2, 3].map((z) => [{ level: 0, x, y: 1, z }, [value]]);
+    const atlas = imageAtlas(device, 1, [
+      ...everyBrick(1).map((id): [BrickId, (x: number) => number] => [id, (x) => (Math.floor(x) + 0.5) / 16]),
+      ...column(1, 0.5),
+      ...column(2, 1),
+    ]);
+    atlas.show(everyBrick(0));
+    const bytes = await composite([image(atlas, [{ window: [0, 1], color: [255, 255, 255], opacity: 1 }])]);
+    // Brick x = 1 spans pixels 16–31 and y = 1 (world y -0.5..0) pixels 32–47.
+    expect(Math.abs(pixel(bytes, 24, 40)[3]! - glow(1))).toBeLessThanOrEqual(2);
+    expect(Math.abs(pixel(bytes, 40, 40)[3]! - glow(2))).toBeLessThanOrEqual(2);
+    // Elsewhere level 1 stands in: pixel 8 is at world x -0.73, level 1's voxel 2.125, value 2.125/16.
+    expect(Math.abs(pixel(bytes, 8, 8)[3]! - glow((2 * 2.125) / 16))).toBeLessThanOrEqual(2);
+    atlas.destroy();
+  });
+
+  it("skips dark bricks without losing the one that glows", async () => {
+    const device = await getDevice();
+    // One bright level-0 brick at (1, 1, 2) among dark ones, windowed so the dark ones do not glow.
+    const atlas = imageAtlas(
+      device,
+      1,
+      everyBrick(0).map((id): [BrickId, number[]] => [id, [id.x === 1 && id.y === 1 && id.z === 2 ? 1 : 0.05]]),
+    );
+    atlas.show(everyBrick(0));
+    const bytes = await composite([image(atlas, [{ window: [0.1, 1], color: [255, 255, 255], opacity: 2 }])]);
+    // The bright brick is half a unit deep.
+    expect(Math.abs(pixel(bytes, 24, 40)[3]! - glow(1))).toBeLessThanOrEqual(2);
+    expect(pixel(bytes, 8, 40)[3]).toBe(0);
+    atlas.destroy();
+  });
+
+  it("mixes an image's glow with a field's shells, and reads back whichever is met first", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const read = async (opacity: number) => {
+      const atlas = imageAtlas(
+        device,
+        1,
+        everyBrick(1).map((id) => [id, [1]]),
+      );
+      atlas.show(everyBrick(1));
+      let point: CompositorPoint | null = null;
+      const sources: VolumeSource[] = [
+        image(atlas, [{ window: [0, 1], color: [0, 255, 0], opacity }]),
+        source(field, [{ value: 0.5, color: RED }]),
+      ];
+      const bytes = await composite(sources, 1, [WHOLE], 1, async (c) => {
+        point = await c.readPoint(32.5, 32.5);
+      });
+      atlas.destroy();
+      return { alpha: pixel(bytes, 32, 32)[3]!, point: point as CompositorPoint | null };
+    };
+    // Faint glow: the shell at z = 0.45 is met before the pixel is half opaque.
+    const faint = await read(0.5);
+    expect(Math.abs(faint.alpha - Math.round((1 - (1 - 128 / 255) ** 2 * Math.exp(-1)) * 255))).toBeLessThanOrEqual(3);
+    expect(faint.point?.shell).toEqual({ source: 1, level: 0 });
+    // Strong glow: half opaque after ln 2 / 4 of the line, at z = 1 - 0.173, before the shell.
+    const strong = await read(4);
+    expect(strong.point?.cloud).toEqual({ source: 0 });
+    expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.04);
     field.destroy();
   });
 });

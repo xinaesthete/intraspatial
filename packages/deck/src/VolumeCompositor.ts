@@ -12,8 +12,10 @@
 
 import type { Viewport } from "@deck.gl/core";
 import type { Device, Framebuffer } from "@luma.gl/core";
+import type { BrickAtlas } from "./BrickAtlas";
 import {
   COMPOSITOR_BRICK,
+  COMPOSITOR_CLOUD,
   COMPOSITOR_BRICK_FORMAT,
   COMPOSITOR_FIELD_FORMAT,
   COMPOSITOR_MAX_LEVELS,
@@ -42,6 +44,30 @@ export interface DenseFieldSource {
   readonly voxel: number;
   readonly levels: readonly CompositorLevel[];
 }
+
+/** One channel of an image: how it glows. */
+export interface ImageChannel {
+  /** Below the first value the channel does not glow; at the second and above, fully. */
+  readonly window: readonly [number, number];
+  /** 0–255; alpha is not used. */
+  readonly color: Color;
+  /** How opaque a unit length of full glow is: its share of light absorbed is 1 - exp(-opacity). */
+  readonly opacity: number;
+}
+
+/** A multiscale image held as bricks (`BrickAtlas`), drawn as glowing, absorbing matter. */
+export interface ImageVolumeSource {
+  readonly atlas: BrickAtlas;
+  /** Level 0's low corner, in the coordinates the view projects from. */
+  readonly origin: readonly [number, number, number];
+  /** Level 0's voxel edge along x, y, z. */
+  readonly voxel: readonly [number, number, number];
+  /** One per channel of the atlas; past those, left out. */
+  readonly channels: readonly ImageChannel[];
+}
+
+/** What the compositor draws: dense fields as shells, and at most one image as glow. */
+export type VolumeSource = DenseFieldSource | ImageVolumeSource;
 
 export interface CompositorView {
   /** deck's `viewport.viewProjectionMatrix`: column-major, WebGL clip space. */
@@ -72,9 +98,11 @@ export interface CompositorOptions {
 export interface CompositorPoint {
   /** In the coordinates the view projects from. */
   readonly position: readonly [number, number, number];
-  /** The shell met first: its source (index into the sources drawn) and which of its levels. Absent
-   *  where no shell was met and the point is on a surface deck drew. */
+  /** The shell met first: its source (index into the sources drawn) and which of its levels. */
   readonly shell?: { readonly source: number; readonly level: number };
+  /** Where the image's glow, met before any shell, first makes the pixel half opaque: its source. */
+  readonly cloud?: { readonly source: number };
+  // Neither: the point is on a surface deck drew.
 }
 
 /** The lowest `resolution` taken. */
@@ -91,6 +119,8 @@ interface Points {
   readonly scale: readonly [number, number];
   /** Per level drawn (`w - 1`), its source and level. */
   readonly shells: readonly { readonly source: number; readonly level: number }[];
+  /** The image's source, if one was drawn. */
+  readonly cloud: number | null;
 }
 
 /** What the march reads for one field: the field as a filtered texture, and its bricks' ranges. */
@@ -115,6 +145,7 @@ export class VolumeCompositor {
   /** Bound in the slots no source fills. */
   private readonly emptyField: GPUTexture;
   private readonly emptyBricks: GPUTexture;
+  private readonly emptyPage: GPUTexture;
   private uniforms: GPUBuffer | null = null;
   private previewTexture: GPUTexture | null = null;
   /** Point textures by size: one for full frames, one for previews. */
@@ -140,15 +171,17 @@ export class VolumeCompositor {
       device.createTexture({ label, size: [1, 1, 1], dimension: "3d", format, usage: GPUTextureUsage.TEXTURE_BINDING });
     this.emptyField = empty("intraspatial:volume-compositor:empty-field", COMPOSITOR_FIELD_FORMAT);
     this.emptyBricks = empty("intraspatial:volume-compositor:empty-bricks", COMPOSITOR_BRICK_FORMAT);
+    this.emptyPage = empty("intraspatial:volume-compositor:empty-page", "rgba8uint");
     this.sampler = device.createSampler({ label: "intraspatial:volume-compositor", magFilter: "linear", minFilter: "linear" });
   }
 
-  /** Lays the sources' shells over `target.color`, each line of sight ended by `target.depth`.
-   *  Fields past the first four, and levels past the first eight, are left out. */
+  /** Lays the sources' shells and glow over `target.color`, each line of sight ended by
+   *  `target.depth`. Fields past the first four, levels past the first eight, and images past the
+   *  first are left out. */
   draw(
     target: CompositorTarget,
     views: readonly CompositorView[],
-    sources: readonly DenseFieldSource[],
+    sources: readonly VolumeSource[],
     options: CompositorOptions = {},
   ): void {
     const { device } = this;
@@ -156,8 +189,11 @@ export class VolumeCompositor {
     const levels = boxes
       .flatMap((box, b) => box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))))
       .slice(0, COMPOSITOR_MAX_LEVELS);
+    const imageAt = sources.findIndex((s) => "atlas" in s && s.channels.length > 0);
+    const image = imageAt === -1 ? null : (sources[imageAt] as ImageVolumeSource);
     this.points = null;
-    if (levels.length === 0 || views.length === 0) return;
+    if ((levels.length === 0 && !image) || views.length === 0) return;
+    const imageTextures = image?.atlas.texturesForDraw();
     const resolution = Math.min(1, Math.max(MIN_RESOLUTION, options.resolution ?? 1));
     // Full resolution marches straight onto the target; a preview into a smaller texture first.
     const marched = resolution < 1 ? this.preview(target.color, resolution) : target.color;
@@ -167,17 +203,22 @@ export class VolumeCompositor {
     const uniforms = this.uniformBuffer(views.length);
     const block = new ArrayBuffer(STRIDE * views.length);
     views.forEach((view, i) =>
-      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, scale, boxes, levels, options),
+      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, scale, boxes, levels, image, options),
     );
     device.queue.writeBuffer(uniforms, 0, block);
 
     const depth = target.depth.createView({ aspect: "depth-only" });
     const encoder = device.createCommandEncoder({ label: "intraspatial:volume-compositor" });
     const prepared = this.prepare(encoder, boxes);
-    const fieldEntries = prepared.flatMap((p, j): GPUBindGroupEntry[] => [
-      { binding: 2 + j, resource: (p?.field ?? this.emptyField).createView() },
-      { binding: 8 + j, resource: (p?.bricks ?? this.emptyBricks).createView() },
-    ]);
+    const fieldEntries = [
+      ...prepared.flatMap((p, j): GPUBindGroupEntry[] => [
+        { binding: 2 + j, resource: (p?.field ?? this.emptyField).createView() },
+        { binding: 8 + j, resource: (p?.bricks ?? this.emptyBricks).createView() },
+      ]),
+      { binding: 13, resource: (imageTextures?.atlas ?? this.emptyField).createView() },
+      { binding: 14, resource: (imageTextures?.page ?? this.emptyPage).createView() },
+      { binding: 15, resource: (imageTextures?.ranges ?? this.emptyBricks).createView() },
+    ];
     const pass = encoder.beginRenderPass({
       label: "intraspatial:volume-compositor",
       colorAttachments: [
@@ -218,6 +259,7 @@ export class VolumeCompositor {
         const field = boxes[box]!.fields[channel]!;
         return { source: field.index, level: field.levels.indexOf(level) };
       }),
+      cloud: image ? imageAt : null,
     };
   }
 
@@ -227,7 +269,7 @@ export class VolumeCompositor {
   async readPoint(x: number, y: number): Promise<CompositorPoint | null> {
     const points = this.points;
     if (!points) return null;
-    const { texture, scale, shells } = points;
+    const { texture, scale, shells, cloud } = points;
     const px = Math.floor(x / scale[0]);
     const py = Math.floor(y / scale[1]);
     if (!(px >= 0 && py >= 0 && px < texture.width && py < texture.height)) return null;
@@ -244,6 +286,7 @@ export class VolumeCompositor {
       const [px3, py3, pz3, w] = new Float32Array(buffer.getMappedRange().slice(0));
       if (!w) return null;
       const position = [px3!, py3!, pz3!] as const;
+      if (Math.round(w) === COMPOSITOR_CLOUD && cloud !== null) return { position, cloud: { source: cloud } };
       const shell = w > 0 ? shells[Math.round(w) - 1] : undefined;
       return shell ? { position, shell } : { position };
     } finally {
@@ -258,6 +301,7 @@ export class VolumeCompositor {
     for (const p of this.prepared) destroyPrepared(p);
     this.emptyField.destroy();
     this.emptyBricks.destroy();
+    this.emptyPage.destroy();
   }
 
   private pipeline(format: GPUTextureFormat, entryPoint: "fragmentMain" | "upsampleMain" = "fragmentMain"): GPURenderPipeline {
@@ -451,9 +495,10 @@ function shareBoxes(fields: readonly Usable[]): SharedBox[] {
 }
 
 /** The sources that can be read: a field at least as long as its dimensions say, a positive voxel. */
-function usableSources(sources: readonly DenseFieldSource[]): Usable[] {
+function usableSources(sources: readonly VolumeSource[]): Usable[] {
   const out: Usable[] = [];
   for (const [index, source] of sources.entries()) {
+    if (!("field" in source)) continue;
     const buffer = resolveBuffer(source.field);
     const [nx, ny, nz] = source.dims.map((v) => Math.floor(v)) as [number, number, number];
     if (!buffer || nx < 1 || ny < 1 || nz < 1 || buffer.size < nx * ny * nz * 4 || !(source.voxel > 0)) continue;
@@ -469,6 +514,7 @@ function packUniforms(
   scale: readonly [number, number],
   boxes: readonly SharedBox[],
   levels: readonly { level: CompositorLevel; box: number; channel: number }[],
+  image: ImageVolumeSource | null,
   options: CompositorOptions,
 ): void {
   out.set(invert4(view.viewProjectionMatrix), 0);
@@ -482,6 +528,28 @@ function packUniforms(
   levels.forEach(({ level, box, channel }, i) => {
     const [r, g, b, a = 255] = level.color;
     out.set([r / 255, g / 255, b / 255, a / 255, level.value, box, channel, 0], levelsAt + i * 8);
+  });
+  if (image) packImage(out.subarray(levelsAt + COMPOSITOR_MAX_LEVELS * 8), image);
+}
+
+/** The image's part of the uniforms (`Image` in `compositorWgsl.ts`). Channels past the atlas's, or
+ *  past four, have no opacity and so do not glow. */
+function packImage(out: Float32Array, image: ImageVolumeSource): void {
+  const { dims, brick, slots, channels: held } = image.atlas.layout;
+  const channels = image.channels.slice(0, held);
+  out.set([...image.origin, channels.length], 0);
+  // Steps of half a voxel of the finest level drawn.
+  out.set([...image.voxel, 0.5 * Math.min(...image.voxel) * 2 ** (image.atlas.finestDrawn ?? 0)], 4);
+  out.set([...dims, 0], 8);
+  out.set([...brick, 0], 12);
+  out.set([slots[0] * brick[0], slots[1] * brick[1], slots[2] * brick[2], 0], 16);
+  channels.forEach((c, i) => {
+    const [lo, hi] = c.window;
+    out[20 + i] = lo;
+    out[24 + i] = hi > lo ? hi : lo + 1e-6;
+    out[28 + i] = Math.max(0, c.opacity);
+    const [r, g, b] = c.color;
+    out.set([r / 255, g / 255, b / 255, 1], 32 + i * 4);
   });
 }
 
@@ -571,7 +639,7 @@ export function compositeAfterDeck(
   compositor: VolumeCompositor,
   device: Device,
   viewports: readonly Viewport[],
-  sources: readonly DenseFieldSource[],
+  sources: readonly VolumeSource[],
   options?: CompositorOptions,
 ): void {
   const context = device.getDefaultCanvasContext();

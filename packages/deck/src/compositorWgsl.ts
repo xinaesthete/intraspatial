@@ -20,13 +20,22 @@
 // level lies in the range of the brick the line is in, for any box, no shell can be met there, and
 // the line jumps to just before the nearest brick's far face. The step across that face is taken
 // as usual.
+//
+// Image (phase 3). One multiscale image, held as bricks in a `BrickAtlas`: up to four channels, each
+// glowing with its own colour where it is above its window's low end, and absorbing what is behind
+// in proportion (emission/absorption). Per step the page table names the brick drawn at the point
+// (the brick the view asked for, or an ancestor standing in for it) and the atlas is sampled within
+// it. Bricks are not padded with their neighbours' voxels, so filtering stops half a voxel inside
+// each brick. A brick whose highest values are all below the low ends is skipped like an empty one.
 
 /** Fields one pass marches through; also the most boxes, and the most fields sharing one. */
 export const COMPOSITOR_MAX_SOURCES = 4;
 /** Levels (shells) across all fields. */
 export const COMPOSITOR_MAX_LEVELS = 8;
-/** Bytes of the uniform block: frame (112) + boxes (4 × 32) + levels (8 × 32). */
-export const COMPOSITOR_UNIFORM_BYTES = 112 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32;
+/** Bytes of the uniform block: frame (112) + boxes (4 × 32) + levels (8 × 32) + image (192). */
+export const COMPOSITOR_UNIFORM_BYTES = 112 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32 + 192;
+/** The point texture's w where the image's glow, not a shell, was met first (see `Out`). */
+export const COMPOSITOR_CLOUD = COMPOSITOR_MAX_LEVELS + 1;
 /** Voxels along each edge of a brick, the unit of empty-space skipping. */
 export const COMPOSITOR_BRICK = 8;
 
@@ -119,10 +128,31 @@ struct Level {
   /** The level, its field's box and channel (as f32). */
   at: vec4<f32>,
 };
+/** The image (see \`BrickAtlas\`). */
+struct Image {
+  /** Level 0's low corner, and how many channels (0: no image). */
+  origin: vec4<f32>,
+  /** Level 0's voxel edge along x, y, z, and the step the image asks for. */
+  voxel: vec4<f32>,
+  /** Level 0's voxels along x, y, z. */
+  dims: vec4<f32>,
+  /** Voxels per brick along x, y, z. */
+  brick: vec4<f32>,
+  /** Texels of the atlas along x, y, z. */
+  atlas: vec4<f32>,
+  /** Per channel: the value that glows not at all, the value that glows fully, and the opacity per
+   *  unit length when full. */
+  low: vec4<f32>,
+  high: vec4<f32>,
+  opacity: vec4<f32>,
+  /** Per channel, its colour (straight). */
+  colors: array<vec4<f32>, 4>,
+};
 struct Uniforms {
   frame: Frame,
   boxes: array<Box, ${COMPOSITOR_MAX_SOURCES}>,
   levels: array<Level, ${COMPOSITOR_MAX_LEVELS}>,
+  image: Image,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -140,9 +170,13 @@ struct Uniforms {
 @group(0) @binding(11) var bricks3: texture_3d<f32>;
 /** Trilinear, clamped to the edge: the same interpolation between voxel centres as before. */
 @group(0) @binding(12) var fieldSampler: sampler;
+@group(0) @binding(13) var imageAtlas: texture_3d<f32>;
+@group(0) @binding(14) var pageTable: texture_3d<u32>;
+@group(0) @binding(15) var imageRanges: texture_3d<f32>;
 
 const NO_END = 1e30;
 const BRICK = ${COMPOSITOR_BRICK}.0;
+const CLOUD = ${COMPOSITOR_CLOUD}.0;
 
 @vertex
 fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -213,8 +247,63 @@ fn unproject(ndc: vec2<f32>, z: f32) -> vec3<f32> {
 /** Where the line p0 + dir * t is inside box s: (enter, leave), empty when enter >= leave. */
 fn box_span(s: u32, p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
   let b = u.boxes[s];
-  let lo = b.origin.xyz;
-  let hi = lo + b.dims.xyz * b.origin.w;
+  return span_of(b.origin.xyz, b.origin.xyz + b.dims.xyz * b.origin.w, p0, dir);
+}
+
+fn image_span(p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+  let im = u.image;
+  return span_of(im.origin.xyz, im.origin.xyz + im.dims.xyz * im.voxel.xyz, p0, dir);
+}
+
+/** The image's channels at p, from the brick drawn there; 0 outside the image or where no brick is. */
+fn image_value(p: vec3<f32>) -> vec4<f32> {
+  let im = u.image;
+  let g = (p - im.origin.xyz) / im.voxel.xyz;
+  if (im.origin.w == 0.0 || any(g < vec3<f32>(0.0)) || any(g > im.dims.xyz)) {
+    return vec4<f32>(0.0);
+  }
+  let pages = vec3<i32>(textureDimensions(pageTable));
+  let cell = min(vec3<i32>(g / im.brick.xyz), pages - vec3<i32>(1));
+  let e = textureLoad(pageTable, cell, 0);
+  if (e.w == 0u) {
+    return vec4<f32>(0.0);
+  }
+  // The brick's level voxel is s of level 0's. Where it starts, and p within it, in its own voxels.
+  let s = f32(1u << (e.w - 1u));
+  let first = floor(vec3<f32>(cell) / s) * im.brick.xyz;
+  let local = clamp(g / s - first, vec3<f32>(0.5), im.brick.xyz - vec3<f32>(0.5));
+  return textureSampleLevel(imageAtlas, fieldSampler, (vec3<f32>(e.xyz) * im.brick.xyz + local) / im.atlas.xyz, 0.0);
+}
+
+/** Lays the image's glow over a stretch dt long at p under what is in front. Where the pixel first
+ *  passes half opaque is its point, if no shell came first. */
+fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
+  let im = u.image;
+  let full = clamp((v - im.low) / max(im.high - im.low, vec4<f32>(1e-12)), vec4<f32>(0.0), vec4<f32>(1.0));
+  let sigma = full * im.opacity;
+  let total = sigma.x + sigma.y + sigma.z + sigma.w;
+  if (total <= 0.0) {
+    return;
+  }
+  let rgb = (sigma.x * im.colors[0].rgb + sigma.y * im.colors[1].rgb + sigma.z * im.colors[2].rgb + sigma.w * im.colors[3].rgb) / total;
+  let a = 1.0 - exp(-total * dt);
+  *acc = *acc + (1.0 - (*acc).a) * vec4<f32>(rgb * a, a);
+  if ((*hit).w == 0.0 && (*acc).a >= 0.5) {
+    *hit = vec4<f32>(p, CLOUD);
+  }
+}
+
+/** How far the line goes (in t) before leaving the cell lo..hi, from g, moving step per t. */
+fn cell_exit(g: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>, step: vec3<f32>) -> f32 {
+  let flat = abs(step) < vec3<f32>(1e-12);
+  let far = select(lo, hi, step > vec3<f32>(0.0));
+  // Along an axis the line does not move on, it never leaves the cell that way.
+  let out = select((far - g) / select(step, vec3<f32>(1.0), flat), vec3<f32>(NO_END), flat);
+  return min(out.x, min(out.y, out.z));
+}
+
+/** Where the line p0 + dir * t is inside the box lo..hi: (enter, leave), empty when enter >= leave. */
+fn span_of(lo: vec3<f32>, hi: vec3<f32>, p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
   let safe = select(dir, vec3<f32>(1e-12), abs(dir) < vec3<f32>(1e-12));
   let ta = (lo - p0) / safe;
   let tb = (hi - p0) / safe;
@@ -223,9 +312,10 @@ fn box_span(s: u32, p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
   return vec2<f32>(max(near.x, max(near.y, near.z)), min(far.x, min(far.y, far.z)));
 }
 
-/** How far the line may jump from t without meeting a shell, and when to ask again. Where some
- *  field's brick holds one of its levels: (t, where that brick ends), as the line cannot jump before
- *  then. Else the nearest point where some box's brick ends (or a box begins), twice. */
+/** How far the line may jump from t without meeting a shell or a glow, and when to ask again. Where
+ *  some field's brick holds one of its levels, or the image's brick glows: (t, where that brick
+ *  ends), as the line cannot jump before then. Else the nearest point where some brick ends (or a
+ *  box begins), twice. */
 fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
   let boxes = u32(u.frame.march.z);
   let levels = u32(u.frame.march.w);
@@ -262,17 +352,37 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
     }
     // Where the line leaves this brick (the box's face, if that is nearer).
     let lo = vec3<f32>(brick) * BRICK;
-    let hi = min(lo + vec3<f32>(BRICK), b.dims.xyz);
-    let step = dir / b.origin.w;
-    let flat = abs(step) < vec3<f32>(1e-12);
-    let far = select(lo, hi, step > vec3<f32>(0.0));
-    // Along an axis the line does not move on, it never leaves the brick that way.
-    let out = select((far - g) / select(step, vec3<f32>(1.0), flat), vec3<f32>(NO_END), flat);
-    let leaves = t + min(out.x, min(out.y, out.z));
+    let leaves = t + cell_exit(g, lo, min(lo + vec3<f32>(BRICK), b.dims.xyz), dir / b.origin.w);
     if (holds) {
       held = max(held, leaves);
     }
     until = min(until, leaves);
+  }
+  if (u.image.origin.w > 0.0) {
+    let im = u.image;
+    let g = (p - im.origin.xyz) / im.voxel.xyz;
+    if (any(g < vec3<f32>(0.0)) || any(g >= im.dims.xyz)) {
+      let span = image_span(p0, dir);
+      if (span.x > t && span.x < span.y) {
+        until = min(until, span.x);
+      }
+    } else {
+      // The page table's cell: dark if nothing is drawn there, or its brick's highest values are all
+      // below the low ends of the channels that glow.
+      let cell = vec3<i32>(floor(g / im.brick.xyz));
+      let e = textureLoad(pageTable, cell, 0);
+      var glows = false;
+      if (e.w != 0u) {
+        let high = textureLoad(imageRanges, vec3<i32>(e.xyz), 0);
+        glows = any((high > im.low) & (im.opacity > vec4<f32>(0.0)));
+      }
+      let lo = vec3<f32>(cell) * im.brick.xyz;
+      let leaves = t + cell_exit(g, lo, min(lo + im.brick.xyz, im.dims.xyz), dir / im.voxel.xyz);
+      if (glows) {
+        held = max(held, leaves);
+      }
+      until = min(until, leaves);
+    }
   }
   if (held >= 0.0) {
     return vec2<f32>(t, held);
@@ -336,7 +446,8 @@ fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: arr
 }
 
 /** The colour laid over deck's, and the pixel's point: where the first shell met is, w = 1 + its level;
- *  else where deck's opaque surface is, w = -1; else 0. Read back for picking and the orbit pivot. */
+ *  else where the image's glow first passes half opaque, w = CLOUD; else where deck's opaque surface
+ *  is, w = -1; else 0. Read back for picking and the orbit pivot. */
 struct Out {
   @location(0) color: vec4<f32>,
   @location(1) point: vec4<f32>,
@@ -375,6 +486,16 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
       step = min(step, 0.5 * u.boxes[s].origin.w);
     }
   }
+  if (u.image.origin.w > 0.0) {
+    let span = image_span(p0, dir);
+    let a = max(span.x, 0.0);
+    let b = min(span.y, end);
+    if (a < b) {
+      enter = min(enter, a);
+      leave = max(leave, b);
+      step = min(step, u.image.voxel.w);
+    }
+  }
   var acc = vec4<f32>(0.0);
   if (enter >= leave) {
     return Out(acc, surface);
@@ -408,8 +529,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
     }
     must_step = false;
     let next = min(t + dt, leave);
-    let after = sample_boxes(boxes, p0 + dir * next);
+    let at = p0 + dir * next;
+    let after = sample_boxes(boxes, at);
     lay_crossings(before, after, p0, dir, t, next - t, &acc, &hit);
+    // The glow of the stretch just stepped, laid after its shells.
+    lay_cloud(image_value(at), at, next - t, &acc, &hit);
     before = after;
     t = next;
   }

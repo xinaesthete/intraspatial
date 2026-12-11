@@ -206,6 +206,7 @@ export default defineConfig({
         tissuesim: fileURLToPath(new URL("./tissuesim.html", import.meta.url)),
         foldsynth: fileURLToPath(new URL("./foldsynth.html", import.meta.url)),
         density3d: fileURLToPath(new URL("./density3d.html", import.meta.url)),
+        imagevolume: fileURLToPath(new URL("./imagevolume.html", import.meta.url)),
         depthspike: fileURLToPath(new URL("./depthspike.html", import.meta.url)),
         r3fspike: fileURLToPath(new URL("./r3fspike.html", import.meta.url)),
         umap: fileURLToPath(new URL("./umap.html", import.meta.url)),
