@@ -1,8 +1,8 @@
 # 3D density
 
 **Status:** design note. 3D density is already **rendered** in a prototype (PR #63, below); what is
-not started is the reusable layer. Builds on the [positions registry](positions-registry.md), which
-already carries `z` and `extent3`.
+not started is the reusable layer. Builds on the [positions registry](positions-registry.md), now
+built: it takes `z`, and finds `extent3` on the GPU in the same pass as `extent2`.
 
 **Decision (proposed).** Promote the prototype into a **separate layer**, not a mode of
 `DensityLayer`. The registry needs no change for it.
@@ -33,6 +33,7 @@ The two layers share the points and differ in everything after them:
 | `IsoSurfaceLayer` | draws one level of that field, with depth written |
 | `slabLevel` | the field value inside a slab at a given areal density: how a 2D level carries over to a thin section |
 | `fieldMaxResident` | relative levels on any buffer |
+| Positions registry (`positions.ts`, `axisView.ts`) | shared upload of x, y, z in any layout; `extent3` on the GPU; graph `points` values keyed by lease. The 2D splat and `TcmRenderer` already read `AxisView`s |
 
 ## Categories, not a weight buffer per gene
 
@@ -53,7 +54,7 @@ for dense values. The same question applies to the 2D layer's transcript case.
 | Piece | Notes |
 |---|---|
 | Volume plan | which box at which voxel size for this view; snapped and reused within a margin, as `fieldPlan` does. The page fits one box to the whole window today |
-| `splatVolume` reads `AxisView`s | the same change as the 2D splat: x, y, z by offset and stride, finiteness checked on the bits |
+| `splatVolume` reads `AxisView`s | the change the 2D splat and `TcmRenderer` have had: x, y, z by offset and stride (`bindAxis`), finiteness checked on the bits |
 | `splatVolume` takes categories | a `u32` code per point and a code → slot table; up to 4 fields in one gather |
 | The layer | the page's hooks as a layer: registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
 | Several levels | nested surfaces need transparency; see the volume-compositor direction (not agreed). One level first. |
