@@ -3,7 +3,7 @@
 // what it should meet is known exactly: a radial field around the origin, whose levels are spheres.
 import { getDevice, readBackBytes } from "../../../src/gpu/device";
 import { describe, expect, it } from "vite-plus/test";
-import { type CompositorView, type DenseFieldSource, VolumeCompositor } from "./VolumeCompositor";
+import { type CompositorPoint, type CompositorView, type DenseFieldSource, VolumeCompositor } from "./VolumeCompositor";
 
 const SIZE = 64;
 const N = 32;
@@ -53,7 +53,14 @@ const source = (field: GPUBuffer, levels: DenseFieldSource["levels"]): DenseFiel
 });
 
 /** Draws the sources over a cleared target, with deck's depth cleared to `depth`; RGBA bytes back. */
-async function composite(sources: DenseFieldSource[], depth = 1, views: CompositorView[] = [WHOLE], resolution = 1): Promise<Uint8Array> {
+async function composite(
+  sources: DenseFieldSource[],
+  depth = 1,
+  views: CompositorView[] = [WHOLE],
+  resolution = 1,
+  /** Asked after the draw, before the compositor is destroyed. */
+  read?: (compositor: VolumeCompositor) => Promise<void>,
+): Promise<Uint8Array> {
   const device = await getDevice();
   const color = device.createTexture({
     label: "test:compositor:color",
@@ -78,6 +85,7 @@ async function composite(sources: DenseFieldSource[], depth = 1, views: Composit
 
   const compositor = new VolumeCompositor(device);
   compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0, resolution });
+  await read?.(compositor);
 
   const bytesPerRow = SIZE * 4;
   const out = device.createBuffer({
@@ -239,5 +247,38 @@ describe("VolumeCompositor", () => {
     const two = await composite([source(field, red), { ...source(coarse, red), dims: [16, 16, 16], voxel: 2 / 16 }]);
     expect(Math.abs(pixel(two, SIZE / 2, SIZE / 2)[3]! - shells(4, 128 / 255))).toBeLessThanOrEqual(3);
     for (const buffer of [field, empty, coarse]) buffer.destroy();
+  });
+
+  it("reads back the first shell under a pixel, else the opaque surface", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    // Red's inner sphere (radius 0.225) inside blue's outer one (0.675), one field each.
+    const sources = [source(field, [{ value: 0.75, color: RED }]), source(field, [{ value: 0.25, color: BLUE }])];
+    const read = async (depth: number, resolution: number, pixels: [number, number][]) => {
+      let points: (CompositorPoint | null)[] = [];
+      await composite(sources, depth, [WHOLE], resolution, async (c) => {
+        points = await Promise.all(pixels.map(([x, y]) => c.readPoint(x + 0.5, y + 0.5)));
+      });
+      return points;
+    };
+    const [centre, corner] = await read(1, 1, [
+      [32, 32],
+      [2, 2],
+    ]);
+    // Looking down -z from the near plane: blue's sphere is met first, at z = +0.675.
+    expect(centre?.shell).toEqual({ source: 1, level: 0 });
+    expect(Math.abs(centre!.position[2] - 0.675)).toBeLessThan(0.04);
+    expect(Math.abs(centre!.position[0] - 0.0156)).toBeLessThan(0.001);
+    expect(Math.abs(centre!.position[1] + 0.0156)).toBeLessThan(0.001);
+    expect(corner).toBeNull();
+    // Something opaque in front of both spheres: its surface, no shell.
+    const [front] = await read(depthAt(0.8), 1, [[32, 32]]);
+    expect(front?.shell).toBeUndefined();
+    expect(Math.abs(front!.position[2] - 0.8)).toBeLessThan(1e-3);
+    // A preview reads its own (coarser) pixels.
+    const [preview] = await read(1, 0.5, [[32, 32]]);
+    expect(preview?.shell).toEqual({ source: 1, level: 0 });
+    expect(Math.abs(preview!.position[2] - 0.675)).toBeLessThan(0.04);
+    field.destroy();
   });
 });

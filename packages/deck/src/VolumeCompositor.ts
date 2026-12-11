@@ -68,10 +68,30 @@ export interface CompositorOptions {
   readonly resolution?: number;
 }
 
+/** What is under a pixel of the last draw (`readPoint`). */
+export interface CompositorPoint {
+  /** In the coordinates the view projects from. */
+  readonly position: readonly [number, number, number];
+  /** The shell met first: its source (index into the sources drawn) and which of its levels. Absent
+   *  where no shell was met and the point is on a surface deck drew. */
+  readonly shell?: { readonly source: number; readonly level: number };
+}
+
 /** The lowest `resolution` taken. */
 const MIN_RESOLUTION = 0.125;
 /** What a preview is marched into: premultiplied, filterable. */
 const PREVIEW_FORMAT: GPUTextureFormat = "rgba16float";
+/** Each marched pixel's point (see `Out` in `compositorWgsl.ts`). */
+const POINT_FORMAT: GPUTextureFormat = "rgba32float";
+
+/** The last draw's points, and how to read them. */
+interface Points {
+  readonly texture: GPUTexture;
+  /** Target pixels per marched pixel. */
+  readonly scale: readonly [number, number];
+  /** Per level drawn (`w - 1`), its source and level. */
+  readonly shells: readonly { readonly source: number; readonly level: number }[];
+}
 
 /** What the march reads for one field: the field as a filtered texture, and its bricks' ranges. */
 interface Prepared {
@@ -97,6 +117,9 @@ export class VolumeCompositor {
   private readonly emptyBricks: GPUTexture;
   private uniforms: GPUBuffer | null = null;
   private previewTexture: GPUTexture | null = null;
+  /** Point textures by size: one for full frames, one for previews. */
+  private readonly pointTextures = new Map<string, GPUTexture>();
+  private points: Points | null = null;
   /** Linear and clamped to the edge, for the fields and for stretching a preview. */
   private readonly sampler: GPUSampler;
 
@@ -133,12 +156,14 @@ export class VolumeCompositor {
     const levels = boxes
       .flatMap((box, b) => box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))))
       .slice(0, COMPOSITOR_MAX_LEVELS);
+    this.points = null;
     if (levels.length === 0 || views.length === 0) return;
     const resolution = Math.min(1, Math.max(MIN_RESOLUTION, options.resolution ?? 1));
     // Full resolution marches straight onto the target; a preview into a smaller texture first.
     const marched = resolution < 1 ? this.preview(target.color, resolution) : target.color;
     const scale: [number, number] = [target.color.width / marched.width, target.color.height / marched.height];
     const pipeline = this.pipeline(marched.format);
+    const points = this.pointTexture(marched.width, marched.height);
     const uniforms = this.uniformBuffer(views.length);
     const block = new ArrayBuffer(STRIDE * views.length);
     views.forEach((view, i) =>
@@ -159,6 +184,7 @@ export class VolumeCompositor {
         marched === target.color
           ? { view: marched.createView(), loadOp: "load", storeOp: "store" }
           : { view: marched.createView(), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" },
+        { view: points.createView(), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" },
       ],
     });
     pass.setPipeline(pipeline);
@@ -185,11 +211,50 @@ export class VolumeCompositor {
     pass.end();
     if (marched !== target.color) this.upsample(encoder, marched, target.color, uniforms);
     device.queue.submit([encoder.finish()]);
+    this.points = {
+      texture: points,
+      scale,
+      shells: levels.map(({ box, channel, level }) => {
+        const field = boxes[box]!.fields[channel]!;
+        return { source: field.index, level: field.levels.indexOf(level) };
+      }),
+    };
+  }
+
+  /** What the last draw met at target pixel (x, y), from the top left: the first shell along the
+   *  line of sight, else the opaque surface the line ended on. Null where neither, outside the
+   *  views, or when the last draw drew nothing. Asynchronous: the GPU is asked for one texel. */
+  async readPoint(x: number, y: number): Promise<CompositorPoint | null> {
+    const points = this.points;
+    if (!points) return null;
+    const { texture, scale, shells } = points;
+    const px = Math.floor(x / scale[0]);
+    const py = Math.floor(y / scale[1]);
+    if (!(px >= 0 && py >= 0 && px < texture.width && py < texture.height)) return null;
+    const buffer = this.device.createBuffer({
+      label: "intraspatial:volume-compositor:point",
+      size: 16,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = this.device.createCommandEncoder({ label: "intraspatial:volume-compositor:point" });
+    encoder.copyTextureToBuffer({ texture, origin: [px, py] }, { buffer, bytesPerRow: 256 }, [1, 1]);
+    this.device.queue.submit([encoder.finish()]);
+    try {
+      await buffer.mapAsync(GPUMapMode.READ);
+      const [px3, py3, pz3, w] = new Float32Array(buffer.getMappedRange().slice(0));
+      if (!w) return null;
+      const position = [px3!, py3!, pz3!] as const;
+      const shell = w > 0 ? shells[Math.round(w) - 1] : undefined;
+      return shell ? { position, shell } : { position };
+    } finally {
+      buffer.destroy();
+    }
   }
 
   destroy(): void {
     this.uniforms?.destroy();
     this.previewTexture?.destroy();
+    for (const texture of this.pointTextures.values()) texture.destroy();
     for (const p of this.prepared) destroyPrepared(p);
     this.emptyField.destroy();
     this.emptyBricks.destroy();
@@ -215,6 +280,8 @@ export class VolumeCompositor {
                 alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
               },
             },
+            // The march also writes each pixel's point, unblended.
+            ...(entryPoint === "fragmentMain" ? [{ format: POINT_FORMAT }] : []),
           ],
         },
       });
@@ -283,6 +350,26 @@ export class VolumeCompositor {
     return out;
   }
 
+  private pointTexture(width: number, height: number): GPUTexture {
+    const key = `${width}x${height}`;
+    let texture = this.pointTextures.get(key);
+    if (!texture) {
+      // Two sizes are in use at a time (full and preview); a third means the target was resized.
+      if (this.pointTextures.size >= 2) {
+        for (const old of this.pointTextures.values()) old.destroy();
+        this.pointTextures.clear();
+      }
+      texture = this.device.createTexture({
+        label: "intraspatial:volume-compositor:points",
+        size: [width, height],
+        format: POINT_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      this.pointTextures.set(key, texture);
+    }
+    return texture;
+  }
+
   /** The texture a preview is marched into, kept while the target's size and the resolution hold. */
   private preview(color: GPUTexture, resolution: number): GPUTexture {
     const width = Math.max(1, Math.ceil(color.width * resolution));
@@ -338,7 +425,8 @@ export class VolumeCompositor {
   }
 }
 
-type Usable = DenseFieldSource & { readonly buffer: GPUBuffer };
+/** A source that can be read, and its index in the sources given. */
+type Usable = DenseFieldSource & { readonly buffer: GPUBuffer; readonly index: number };
 
 /** Fields with the same box, one per channel of the box's texture. */
 interface SharedBox {
@@ -365,11 +453,11 @@ function shareBoxes(fields: readonly Usable[]): SharedBox[] {
 /** The sources that can be read: a field at least as long as its dimensions say, a positive voxel. */
 function usableSources(sources: readonly DenseFieldSource[]): Usable[] {
   const out: Usable[] = [];
-  for (const source of sources) {
+  for (const [index, source] of sources.entries()) {
     const buffer = resolveBuffer(source.field);
     const [nx, ny, nz] = source.dims.map((v) => Math.floor(v)) as [number, number, number];
     if (!buffer || nx < 1 || ny < 1 || nz < 1 || buffer.size < nx * ny * nz * 4 || !(source.voxel > 0)) continue;
-    out.push({ ...source, buffer });
+    out.push({ ...source, buffer, index });
     if (out.length === COMPOSITOR_MAX_SOURCES) break;
   }
   return out;
@@ -497,11 +585,29 @@ export function compositeAfterDeck(
     rect: deckRect(v, ratio, color.height),
   }));
   compositor.draw({ color, depth }, views, sources, options);
+  lastCanvas.set(compositor, { ratio, height: color.height });
+}
+
+/** The canvas each compositor last drew after deck on: its device pixels per CSS pixel and height. */
+const lastCanvas = new WeakMap<VolumeCompositor, { ratio: number; height: number }>();
+
+/** What is under `pos` (CSS pixels from the viewport's top left, as deck's controllers give it) in the
+ *  last frame `compositeAfterDeck` drew: the first translucent shell, else deck's opaque surface. */
+export function readPointAfterDeck(
+  compositor: VolumeCompositor,
+  viewport: Pick<Viewport, "x" | "y" | "width" | "height">,
+  pos: readonly [number, number],
+): Promise<CompositorPoint | null> {
+  const canvas = lastCanvas.get(compositor);
+  if (!canvas) return Promise.resolve(null);
+  const [x, y, w, h] = deckRect(viewport, canvas.ratio, canvas.height);
+  // deck's rectangle is laid top-down, so the viewport's top row is at its y.
+  return compositor.readPoint(x + (pos[0] / viewport.width) * w, y + (pos[1] / viewport.height) * h);
 }
 
 /** The rectangle deck draws a viewport into, worked out as deck does (`layers-pass.js`,
  *  `getGLViewport`): bottom-up, as for WebGL, and handed to WebGPU unchanged. With a fractional CSS
  *  size it is off the canvas by a pixel; matching it keeps the shells on deck's surfaces. */
-function deckRect(v: Viewport, ratio: number, height: number): [number, number, number, number] {
+function deckRect(v: Pick<Viewport, "x" | "y" | "width" | "height">, ratio: number, height: number): [number, number, number, number] {
   return [v.x * ratio, height - (v.y + v.height) * ratio, v.width * ratio, v.height * ratio];
 }

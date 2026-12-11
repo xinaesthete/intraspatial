@@ -280,8 +280,13 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
   return vec2<f32>(until, until);
 }
 
-/** Lays one shell, met at p on its field, under what is already in front. */
-fn lay_shell(level: Level, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>) {
+/** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
+ *  is the pixel's point (see \`Out\`). */
+fn lay_shell(which: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
+  let level = u.levels[which];
+  if ((*hit).w == 0.0) {
+    *hit = vec4<f32>(p, f32(which + 1u));
+  }
   var shade = 1.0;
   if (u.frame.march.y > 0.0) {
     let s = u32(level.at.y);
@@ -302,7 +307,7 @@ fn lay_shell(level: Level, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4
 }
 
 /** Every level crossed between two samples (before at t, after at t + dt), nearest first. */
-fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, p0: vec3<f32>, dir: vec3<f32>, t: f32, dt: f32, acc: ptr<function, vec4<f32>>) {
+fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, p0: vec3<f32>, dir: vec3<f32>, t: f32, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
   let levels = u32(u.frame.march.w);
   var done = 0u;
   for (var pick = 0u; pick < levels; pick = pick + 1u) {
@@ -326,12 +331,19 @@ fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: arr
       break;
     }
     done = done | (1u << which);
-    lay_shell(u.levels[which], p0 + dir * (t + best * dt), dir, acc);
+    lay_shell(which, p0 + dir * (t + best * dt), dir, acc, hit);
   }
 }
 
+/** The colour laid over deck's, and the pixel's point: where the first shell met is, w = 1 + its level;
+ *  else where deck's opaque surface is, w = -1; else 0. Read back for picking and the orbit pivot. */
+struct Out {
+  @location(0) color: vec4<f32>,
+  @location(1) point: vec4<f32>,
+};
+
 @fragment
-fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   // Where this pixel is on the framebuffer (for a preview, the middle of the block it stands for).
   let px = position.xy * u.frame.scale.xy;
   let r = u.frame.rect;
@@ -342,8 +354,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
   // Deck's depth is WebGL's clip z mapped to 0..1. Where something opaque was drawn, the line ends.
   let d = textureLoad(opaqueDepth, vec2<i32>(px), 0);
   var end = NO_END;
+  var surface = vec4<f32>(0.0);
   if (d < 1.0) {
-    end = dot(unproject(ndc, d * 2.0 - 1.0) - p0, dir);
+    let q = unproject(ndc, d * 2.0 - 1.0);
+    end = dot(q - p0, dir);
+    surface = vec4<f32>(q, -1.0);
   }
 
   let boxes = u32(u.frame.march.z);
@@ -362,8 +377,9 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
   }
   var acc = vec4<f32>(0.0);
   if (enter >= leave) {
-    return acc;
+    return Out(acc, surface);
   }
+  var hit = vec4<f32>(0.0);
   let maxSteps = u32(u.frame.march.x);
   let dt = max(step, (leave - enter) / f32(maxSteps));
   var before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
@@ -393,16 +409,16 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     must_step = false;
     let next = min(t + dt, leave);
     let after = sample_boxes(boxes, p0 + dir * next);
-    lay_crossings(before, after, p0, dir, t, next - t, &acc);
+    lay_crossings(before, after, p0, dir, t, next - t, &acc, &hit);
     before = after;
     t = next;
   }
   // Leaving the last box before the opaque surface: one more step, outside, closes the shells.
   if (t >= leave && leave < end && acc.a <= 0.995) {
     var outside: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
-    lay_crossings(before, outside, p0, dir, leave, dt, &acc);
+    lay_crossings(before, outside, p0, dir, leave, dt, &acc, &hit);
   }
-  return acc;
+  return Out(acc, select(hit, surface, hit.w == 0.0));
 }
 
 /** A preview's second pass: what the march drew at the lower resolution, stretched over the framebuffer

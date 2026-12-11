@@ -39,9 +39,11 @@ export {
 export {
   type CompositorLevel,
   type CompositorOptions,
+  type CompositorPoint,
   type CompositorTarget,
   type CompositorView,
   compositeAfterDeck,
   type DenseFieldSource,
+  readPointAfterDeck,
   VolumeCompositor,
 } from "./VolumeCompositor";

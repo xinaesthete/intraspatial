@@ -2,8 +2,8 @@
 
 Status: **accepted** (2026-12-10; agreed after the depth spike, promoted from a design note the day
 phase 1 started).
-Implementation: phase 1 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
-`compositeAfterDeck`), `packages/deck/src/compositorWgsl.ts` (the march),
+Implementation: phases 1 and 2 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
+`compositeAfterDeck`, `readPointAfterDeck`), `packages/deck/src/compositorWgsl.ts` (the march),
 `VolumeCompositor.gpu.test.ts`; playground hook `playground/src/deck/useVolumeCompositor.ts`, used by
 `density3d.html` ("Surfaces: translucent shells"). Spike: `playground/depthspike.html`.
 
@@ -69,8 +69,8 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 | Consumer | What it gets |
 |---|---|
 | Other layers in the frame | Nothing new: deck has already drawn. Opaque geometry is always tested against the march. |
-| Picking (world point under the cursor) | the compositor's `r32float` depth at the first sample where accumulated alpha passes 0.5, read at the cursor and unprojected with the viewport |
-| Camera (orbit pivot) | the same reading, given to `PivotOrbitController`'s `getPivot` |
+| Picking (world point under the cursor) | the compositor's `rgba32float` point texture: per pixel, where the first shell met is (and which level), else where deck's opaque surface is. One texel read back at the cursor. As built in phase 2; first planned as an `r32float` depth where alpha passes 0.5, but the first shell is what a click on a translucent surface means, and a world point needs no unprojecting |
+| Camera (orbit pivot) | the same reading, given to `PivotOrbitController`'s `getPivot` and `getAnchor` |
 | Canvas depth | optionally written too (`frag_depth`), for anything drawn after the compositor |
 
 ### Geometry
@@ -85,7 +85,7 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 | Phase | Builds | Done when | Status |
 |---|---|---|---|
 | 1. Several dense fields | the after-deck pass and the march over N dense sources, iso mode with several levels, ending at the canvas depth | 3D density shows 2–4 genes, or nested levels of one gene, in one view, translucent and correctly hidden by spheres | **built** (below) |
-| 2. Depth route | `r32float` depth, readback at the cursor, picking and pivot | clicking a translucent surface gives its world point; orbit turns about it | not started |
+| 2. Depth route | point texture, readback at the cursor, picking and pivot | clicking a translucent surface gives its world point; orbit turns about it | **built** (below) |
 | 3. Atlas source | port the three.js brick atlas + page table into the march, with N channels and emission/absorption | an OME-Zarr volume and a density field in the same march, on deck | not started |
 | 4. K-fragment buffer | the translucent-geometry path for trail layers | trails seen through and inside volumes in the right order | not started |
 
@@ -126,8 +126,26 @@ Checked:
   at 0.98× they cover them exactly. Before the viewport fix, 1.02× showed a band along every lower
   edge.
 
+### Phase 2 as built
+
+| Piece | What it does |
+|---|---|
+| Point target | the march writes a second, unblended `rgba32float` target the size of what it marches: the first shell's position with w = 1 + its level, else deck's opaque surface (unprojected from its depth) with w = −1, else 0 |
+| `readPoint(x, y)` | copies one texel of the last draw's points to a mapped buffer: `{ position, shell?: { source, level } }` or null. Null too when the last draw drew nothing (no levels) |
+| `readPointAfterDeck(compositor, viewport, pos)` | the same for a pointer position as deck's controllers give it, mapped through deck's viewport rectangle (above) |
+| `useVolumeCompositor` (playground) | reads under the pointer on every move and after every frame, one reading at a time. `pointUnder(pos)` answers deck's synchronous pickers with the latest reading taken within 2 px of `pos` |
+| Density page | pivot and anchor: the point under the pointer, else the nearest molecule as before. A click names the gene and level of the shell under it |
+
+Checked:
+- **GPU test:** the first of two nested shells under a pixel (its source and level, its depth within
+  half a step), an opaque surface in front of both, nothing in a corner, and a preview's coarser
+  pixels. Taking the last shell instead of the first, or a box number for the source, fails it.
+- **On the page:** a click on a green shell names TCIM; on empty space, nothing. Put through deck's
+  viewport, the point read after a turn projects 0.8 px from the pointer. The pivot deck chose stays
+  within about 3 px of its pixel while the view turns.
+
 Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
-it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out. A full frame still
+it; `IsoSurfaceLayer`'s refinement is not ported). A full frame still
 costs about 20 ms on that view. Fields are held as f16 in the textures, and filtering weights are
 the GPU's (about 1/256 of a voxel). The march uses deck's `viewProjectionMatrix` directly, so it is right for views
 whose common space is the layers' coordinates (OrbitView, default coordinate system), not for
@@ -141,4 +159,5 @@ geospatial ones.
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
 | Frame cost | measured (above); the preview covers moving the view. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
-| Pass order with deck picking | deck's picking pass does not see the compositor; picking volumes goes through phase 2's depth |
+| Pass order with deck picking | settled: deck's picking pass does not see the compositor; picking volumes goes through phase 2's point texture |
+| Where a turn starts | deck starts a rotation where it recognises the drag, not where the button went down, so the pivot is picked a few pixels along the drag (as it already was for molecules). `PivotOrbitController` could pick at the press position instead |

@@ -326,35 +326,70 @@ export function Density3D() {
     }
     return new Float32Array(out);
   }, [cloud, categories]);
-  // Turning is about the molecule nearest the pointer. Zoom and pan hold the point under the
-  // pointer itself, at that molecule's depth.
-  const getPivot = useCallback<PivotPicker>(
-    (pos, viewport) => (pickable ? (nearestPoint(pickable, pos, viewport, { maxPixels: 40 })?.position ?? null) : null),
-    [pickable],
-  );
-  const getAnchor = useCallback<PivotPicker>(
-    (pos, viewport) => (pickable ? anchorUnder(pickable, pos, viewport, { maxPixels: 40 }) : null),
-    [pickable],
-  );
-  const controller = useMemo(() => ({ type: PivotOrbitController, getPivot, getAnchor }), [getPivot, getAnchor]);
   const onViewStateChange = useCallback(({ viewState: next }: { viewState: unknown }) => {
     setView((v) => ({ ...v, now: next as OrbitViewState }));
   }, []);
 
   const fields = density.value;
-  const volumes = useMemo((): DenseFieldSource[] => {
-    if (!fields || look !== "translucent") return [];
-    return fields.fields.flatMap((field, slot) => {
+  // The shells, and which gene slot each source is.
+  const { volumes, volumeSlots } = useMemo((): { volumes: DenseFieldSource[]; volumeSlots: number[] } => {
+    if (!fields || look !== "translucent") return { volumes: [], volumeSlots: [] };
+    const made = fields.fields.flatMap((field, slot) => {
       if (!field) return [];
       const [r, g, b] = SLOT_COLOURS[slot]!;
       const levels = SHELL_FACTORS.slice(0, shells).flatMap((f, i) => {
         const value = levelOf(fields.tag[slot] ?? null, levelMode === "relative" ? { relative: relative * f } : { absolute: absolute * f });
         return Number.isFinite(value) ? [{ value, color: [r, g, b, Math.round(SHELL_OPACITY[i]! * 255)] as Color }] : [];
       });
-      return [{ field, ...fields.box, levels }];
+      return [{ slot, source: { field, ...fields.box, levels } }];
     });
+    return { volumes: made.map((m) => m.source), volumeSlots: made.map((m) => m.slot) };
   }, [fields, look, shells, levelMode, relative, absolute]);
-  const { ref: deckRef, onAfterRender, onInteractionStateChange } = useVolumeCompositor(device, volumes);
+  const {
+    ref: deckRef,
+    onAfterRender,
+    onInteractionStateChange,
+    onPointerMove,
+    onPointerLeave,
+    pointUnder,
+  } = useVolumeCompositor(device, volumes);
+  // Turning is about what is under the pointer: the first translucent shell, else a molecule's
+  // sphere (both read back from the compositor). Where there is neither, the molecule nearest the
+  // pointer. Zoom and pan hold the point under the pointer itself, at the same depth.
+  const getPivot = useCallback<PivotPicker>(
+    (pos, viewport) => {
+      const under = pointUnder(pos);
+      if (under) return [...under.position];
+      return pickable ? (nearestPoint(pickable, pos, viewport, { maxPixels: 40 })?.position ?? null) : null;
+    },
+    [pickable, pointUnder],
+  );
+  const getAnchor = useCallback<PivotPicker>(
+    (pos, viewport) => {
+      const under = pointUnder(pos);
+      if (under) return [...under.position];
+      return pickable ? anchorUnder(pickable, pos, viewport, { maxPixels: 40 }) : null;
+    },
+    [pickable, pointUnder],
+  );
+  const controller = useMemo(() => ({ type: PivotOrbitController, getPivot, getAnchor }), [getPivot, getAnchor]);
+  // A click (not a drag) shows what is under it.
+  const [pressedAt, setPressedAt] = useState<[number, number] | null>(null);
+  const [clicked, setClicked] = useState<string | null>(null);
+  const onClick = useCallback(
+    (event: { clientX: number; clientY: number }) => {
+      if (!pressedAt || Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 4) return;
+      const under = pointUnder();
+      if (!under) return setClicked("nothing under the pointer");
+      const at = under.position.map((v) => v.toFixed(1)).join(", ");
+      if (!under.shell) return setClicked(`a molecule at (${at})`);
+      const slot = volumeSlots[under.shell.source];
+      const code = slot === undefined ? null : slots[slot];
+      const gene = code === null || code === undefined ? "?" : (names.get(code) ?? `#${code}`);
+      setClicked(`${gene}'s surface at ${SHELL_FACTORS[under.shell.level]}× the level, at (${at})`);
+    },
+    [pressedAt, pointUnder, volumeSlots, slots, names],
+  );
 
   const layers: Layer[] = [];
   if (fields && look === "opaque") {
@@ -567,7 +602,13 @@ export function Density3D() {
           )}
         </div>
         <div className="views">
-          <div className="deck-canvas">
+          <div
+            className="deck-canvas"
+            onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
+            onPointerDown={(e) => setPressedAt([e.clientX, e.clientY])}
+            onClick={onClick}
+          >
             <DeckGL
               views={VIEW}
               viewState={viewState}
@@ -584,6 +625,7 @@ export function Density3D() {
               {cloud && ` · ${fmt(cloud.n)} molecules in the window, ${cloud.depth.toFixed(1)} units deep`}
               {fields && ` · ${fields.box.dims.join("×")} small cubes · density worked out in ${fields.ms.toFixed(0)} ms`}
               {fields && density.pending && " · working out the new density…"}
+              {clicked && ` · clicked: ${clicked}`}
             </div>
           </div>
           <div className="explainers">
