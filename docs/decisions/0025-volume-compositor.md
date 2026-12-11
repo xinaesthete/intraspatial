@@ -4,9 +4,10 @@ Status: **accepted** (2026-12-10; agreed after the depth spike, promoted from a 
 phase 1 started).
 Implementation: phases 1–3 built. `packages/deck/src/VolumeCompositor.ts` (`VolumeCompositor`,
 `compositeAfterDeck`, `readPointAfterDeck`), `packages/deck/src/compositorWgsl.ts` (the march),
-`packages/deck/src/BrickAtlas.ts`, `VolumeCompositor.gpu.test.ts`; playground hook
-`playground/src/deck/useVolumeCompositor.ts`, used by `density3d.html` ("Surfaces: translucent
-shells") and `imagevolume.html` (an OME-Zarr image with a field's shells). Spike: `playground/depthspike.html`.
+`packages/deck/src/BrickAtlas.ts`, `packages/deck/src/DeckVolumeCompositor.ts` (the wiring to one
+Deck: frames, preview while moving, readings under the pointer), with tests beside each; playground
+hook `playground/src/deck/useVolumeCompositor.ts` (a thin React wrapper), used by `density3d.html` ("Surfaces: translucent
+shells") and `imagevolume.html` (an OME-Zarr image with a field's shells). The spike's page was removed once phase 3 was built; its code is in the history of `playground/src/depthspike/`.
 
 **Decision.** Composite after deck, not inside it. Deck draws as it does now. Opaque
 layers write the canvas depth, and a pass of ours then reads that depth on the same device. That
@@ -15,7 +16,7 @@ depth. Do not use deck Effects on WebGPU. The spike below supports this.
 
 ## The spike: what deck and luma expose
 
-Page `playground/depthspike.html` (prototype, throwaway): a lattice of `ParticleLayer` spheres,
+Page `playground/depthspike.html` (prototype, throwaway, since removed): a lattice of `ParticleLayer` spheres,
 which write `frag_depth`, on the page's one device. A probe pass loads the depth, counts the covered
 pixels and tints the picture by depth.
 
@@ -210,7 +211,7 @@ geospatial ones.
 
 | Question | Leaning |
 |---|---|
-| Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
+| Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender` by `DeckVolumeCompositor`, which needs no UI framework. Sources are passed per draw, not registered; `leftOut` reports what a draw had no room for |
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
 | Frame cost | measured (above); the preview covers moving the view. With an image and a field, full frames are about 80 ms (preview 28 ms) after the adaptive step and region checks. Next lever: a coarser step where the pixel is already mostly opaque. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |

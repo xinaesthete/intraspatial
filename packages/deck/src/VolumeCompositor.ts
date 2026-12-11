@@ -66,6 +66,16 @@ export interface ImageVolumeSource {
   readonly channels: readonly ImageChannel[];
 }
 
+/** What the last draw left out: see `VolumeCompositor.leftOut`. */
+export interface CompositorLeftOut {
+  /** Fields that cannot be read (too short a buffer, no voxel), or past the first four. */
+  readonly fields: number;
+  /** Levels past the first eight, over the fields drawn. */
+  readonly levels: number;
+  /** Images past the first: one is drawn per draw. */
+  readonly images: number;
+}
+
 /** What the compositor draws: dense fields as shells, and at most one image as glow. */
 export type VolumeSource = DenseFieldSource | ImageVolumeSource;
 
@@ -152,6 +162,13 @@ export class VolumeCompositor {
   /** Point textures by size: one for full frames, one for previews. */
   private readonly pointTextures = new Map<string, GPUTexture>();
   private points: Points | null = null;
+  private dropped: CompositorLeftOut = { fields: 0, levels: 0, images: 0 };
+
+  /** What the last `draw` left out, for a host to tell its user: the march has room for four
+   *  fields, eight levels and one image. All zero when everything given was drawn. */
+  get leftOut(): CompositorLeftOut {
+    return this.dropped;
+  }
   /** Linear and clamped to the edge, for the fields and for stretching a preview. */
   private readonly sampler: GPUSampler;
 
@@ -178,7 +195,7 @@ export class VolumeCompositor {
 
   /** Lays the sources' shells and glow over `target.color`, each line of sight ended by
    *  `target.depth`. Fields past the first four, levels past the first eight, and images past the
-   *  first are left out. */
+   *  first are left out; `leftOut` counts them. */
   draw(
     target: CompositorTarget,
     views: readonly CompositorView[],
@@ -186,12 +203,19 @@ export class VolumeCompositor {
     options: CompositorOptions = {},
   ): void {
     const { device } = this;
-    const boxes = shareBoxes(usableSources(sources));
-    const levels = boxes
-      .flatMap((box, b) => box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))))
-      .slice(0, COMPOSITOR_MAX_LEVELS);
-    const imageAt = sources.findIndex((s) => "atlas" in s && s.channels.length > 0);
-    const image = imageAt === -1 ? null : (sources[imageAt] as ImageVolumeSource);
+    const usable = usableSources(sources);
+    const boxes = shareBoxes(usable);
+    const every = boxes.flatMap((box, b) =>
+      box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))),
+    );
+    const levels = every.slice(0, COMPOSITOR_MAX_LEVELS);
+    const images = sources.filter((s): s is ImageVolumeSource => "atlas" in s && s.channels.length > 0);
+    const image = images[0] ?? null;
+    this.dropped = {
+      fields: sources.filter((s) => "field" in s).length - usable.length,
+      levels: every.length - levels.length,
+      images: Math.max(0, images.length - 1),
+    };
     this.points = null;
     if ((levels.length === 0 && !image) || views.length === 0) return;
     const imageTextures = image?.atlas.texturesForDraw();
@@ -260,7 +284,7 @@ export class VolumeCompositor {
         const field = boxes[box]!.fields[channel]!;
         return { source: field.index, level: field.levels.indexOf(level) };
       }),
-      cloud: image ? imageAt : null,
+      cloud: image ? sources.indexOf(image) : null,
     };
   }
 

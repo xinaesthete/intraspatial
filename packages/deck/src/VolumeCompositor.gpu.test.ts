@@ -5,6 +5,7 @@ import { getDevice, readBackBytes } from "../../../src/gpu/device";
 import { describe, expect, it } from "vite-plus/test";
 import { BrickAtlas, type BrickId } from "./BrickAtlas";
 import {
+  type CompositorLeftOut,
   type CompositorPoint,
   type CompositorView,
   type DenseFieldSource,
@@ -428,6 +429,34 @@ describe("VolumeCompositor", () => {
     expect(strong.point?.cloud).toEqual({ source: 0 });
     // Found within its step (here 0.0625 long), not at the step's end.
     expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.005);
+    field.destroy();
+  });
+
+  it("counts what a draw leaves out: fields past four, levels past eight, images past one", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const atlas = imageAtlas(
+      device,
+      1,
+      everyBrick(1).map((id) => [id, [1]]),
+    );
+    atlas.show(everyBrick(1));
+    const glow = image(atlas, [{ window: [0, 1], color: [0, 255, 0], opacity: 1 }]);
+    const shells = (n: number) =>
+      source(
+        field,
+        Array.from({ length: n }, (_, i) => ({ value: 0.1 + 0.1 * i, color: RED })),
+      );
+    let leftOut: CompositorLeftOut | null = null;
+    await composite([glow, shells(3), shells(3), shells(3), shells(3), shells(1), glow], 1, [WHOLE], 1, async (c) => {
+      leftOut = c.leftOut;
+    });
+    expect(leftOut).toEqual({ fields: 1, levels: 4, images: 1 });
+    await composite([shells(2)], 1, [WHOLE], 1, async (c) => {
+      leftOut = c.leftOut;
+    });
+    expect(leftOut).toEqual({ fields: 0, levels: 0, images: 0 });
+    atlas.destroy();
     field.destroy();
   });
 

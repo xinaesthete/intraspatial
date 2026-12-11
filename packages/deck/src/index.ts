@@ -1,4 +1,5 @@
 export { type AtlasTextures, BrickAtlas, type BrickAtlasLayout, type BrickId } from "./BrickAtlas";
+export { type CompositorDeck, DeckVolumeCompositor, pointFromReadings, type PointReading } from "./DeckVolumeCompositor";
 export { BondLayer, type BondLayerProps } from "./BondLayer";
 export { type CartoonStyle, type ChainStructure, cartoonProfile, DEFAULT_CARTOON } from "./cartoon";
 export { type Color, DensityLayer, type DensityLayerProps } from "./DensityLayer";
@@ -39,6 +40,7 @@ export {
 } from "./tubeProfile";
 export {
   type CompositorLevel,
+  type CompositorLeftOut,
   type CompositorOptions,
   type CompositorPoint,
   type CompositorTarget,
