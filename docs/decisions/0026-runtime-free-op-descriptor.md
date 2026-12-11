@@ -58,8 +58,10 @@ several outputs. It is only a name, though: the outputs stay separate values, wi
 - **zod 4 is a peer dependency** (`^4`), so a host and intraspatial share one copy and one meta
   registry: with two copies, meta one writes the other's `toJSONSchema` never sees. MDV moves from
   zod 3.25 to zod 4 alongside this.
-- **The GPU runtime has no port groups yet.** `defineOp` refuses a descriptor with one; the
-  executor and `GraphNode` change when an intraspatial op needs a group.
+- **The GPU runtime has no port groups, optional inputs or derived outputs yet.** `defineOp`
+  refuses a descriptor with any of them; the executor and `GraphNode` change when an intraspatial op
+  needs one. Defaults come from the schema (`opDefaults`), so a param no `ParamSpec` holds still
+  gets its default.
 - `step` is a meta key beyond MDV#785's list: 153 `ParamSpec`s declare one.
 
 ## Not decided here
