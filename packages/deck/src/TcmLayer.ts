@@ -311,6 +311,12 @@ type State = {
   renderer?: TcmRenderer;
   /** The points, from core's positions registry, shared by both weightings. */
   lease?: PositionsLease;
+  /** Whether the points the lease holds came from the host (so are read there too) or only from the
+   *  GPU. A change of form is a change of points for what the layer sums on the host. */
+  hostMode?: boolean;
+  /** False after `positions` were rejected, until a later update leases some: nothing is shown
+   *  meanwhile (see `DensityLayer`'s). */
+  positionsValid: boolean;
   wA?: GPUBuffer;
   wB?: GPUBuffer;
   pointCount: number;
@@ -364,6 +370,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
       shownVersion: -1,
       ready: false,
       finalized: false,
+      positionsValid: true,
     };
     this.state = s;
     const device = this.context.device;
@@ -416,6 +423,8 @@ export class TcmLayer extends Layer<TcmLayerProps> {
     const s = this.state;
     s.current = this;
     if (!s.ready) return;
+    // First: a rejected input below returns early, and a later update would not see this change.
+    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     const triggers = changeFlags.updateTriggersChanged;
     const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
     let pointsChanged = false;
@@ -429,7 +438,6 @@ export class TcmLayer extends Layer<TcmLayerProps> {
       s.version++;
     }
     if (differs(FIELD_PROPS, props, oldProps)) s.version++;
-    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     this.refresh();
   }
 
@@ -465,10 +473,19 @@ export class TcmLayer extends Layer<TcmLayerProps> {
       if (rewritten) invalidatePositions(s.device!, source);
       lease = leasePositions(s.device!, source);
     } catch (e) {
+      s.positionsValid = false;
+      s.shown = null;
       this.fail(e instanceof Error ? e.message : String(e));
       return null;
     }
-    const changed = rewritten || !sameLease(s.lease, lease);
+    // Recovering from rejected positions: weights changed meanwhile were never applied. A change of
+    // form (host ↔ GPU only) changes what is summed on the host, and where the bounds come from.
+    const recovering = !s.positionsValid;
+    s.positionsValid = true;
+    const hostMode = Boolean(hostCoords(source));
+    const modeChanged = s.lease !== undefined && s.hostMode !== hostMode;
+    s.hostMode = hostMode;
+    const changed = rewritten || recovering || modeChanged || !sameLease(s.lease, lease);
     if (!changed) {
       // The same points: keep the lease already held, which a pending extent may be waiting on.
       lease.release();
@@ -593,7 +610,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
   private refresh(): void {
     const s = this.state;
     if (!s.ready || s.finalized) return;
-    const input = this.planInput();
+    const input = s.positionsValid ? this.planInput() : null;
     if (!input) {
       s.shown = null;
       return;

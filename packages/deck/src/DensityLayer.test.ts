@@ -320,6 +320,29 @@ describe("DensityLayer rejected weights", () => {
     expect(m.layer.state.shown).not.toBeNull();
   });
 
+  it("a colour change in the same update as rejected positions is not lost", () => {
+    const m = mountLayer();
+    const write = vi.spyOn(m.handle.queue, "writeBuffer");
+    update(m, {
+      positions: { bad: true, x: m.layer.props.x, y: m.layer.props.y },
+      colorRange: [
+        [0, 0, 0],
+        [9, 9, 9],
+      ],
+    });
+    expect(write.mock.calls.some(([b]) => b.label === m.layer.state.ramp?.label)).toBe(true);
+  });
+
+  it("weights given while positions were rejected apply when the same points come back", () => {
+    const m = mountLayer({ bounds: [0, 0, 0.9, 0.9], weights: new Float32Array(100).fill(1) });
+    const { x, y } = m.layer.props;
+    const w1 = new Float32Array(100).fill(1);
+    w1[7] = 5;
+    update(m, { positions: { bad: true, x, y }, weights: w1 });
+    update(m, { positions: { x, y } }); // the same points as before the rejection; weights unchanged since
+    expect(m.layer.state.maxWeight).toBe(5);
+  });
+
   it("shows nothing after positions are rejected, even from a splat in flight, until valid ones arrive", async () => {
     const m = mountLayer(); // a splat in flight
     const good = m.layer.props.x;

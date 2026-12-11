@@ -64,6 +64,7 @@ vi.mock("intraspatial/gpu/spatial/positions", () => ({
     device: { createBuffer(p: { size: number; label: string }): FakeBuffer },
     source: { x: ArrayLike<number> | { buffer: FakeBuffer }; y: unknown; n?: number },
   ) {
+    if ("bad" in source) throw new Error("leasePositions: bad positions");
     // Axes on the GPU are keyed by their buffer and used as they are; host arrays get an upload.
     const gpuAxes = "stride" in source.x ? (source.x as { buffer: FakeBuffer }) : undefined;
     const n = source.n ?? (source.x as ArrayLike<number>).length;
@@ -171,6 +172,17 @@ function mountLayer(props: Partial<Props> = {}, handle = new FakeGPUDevice(), ty
   return { layer, context, handle, layerErrors, setProps };
 }
 
+/** Successive prop updates, each from the last (`setProps` starts every update from the mount). */
+function updates(m: ReturnType<typeof mountLayer>) {
+  let cur = m.layer;
+  return (more: Partial<Props>) => {
+    const next = new TcmLayer({ ...cur.props, ...more } as Props);
+    Object.assign(next, { context: m.context, internalState: Reflect.get(cur, "internalState"), state: cur.state });
+    next.updateState({ props: next.props, oldProps: cur.props, context: m.context, changeFlags: { somethingChanged: true } } as never);
+    cur = next;
+  };
+}
+
 const alive = (handle: FakeGPUDevice) => handle.buffers.filter((b) => !b.destroyed).map((b) => b.label);
 
 describe("TcmLayer", () => {
@@ -257,6 +269,27 @@ describe("TcmLayer", () => {
 
 describe("TcmLayer positions", () => {
   const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+
+  it("the same axes given first from the host, then as GPU axes, re-sum ρ_B's total for the new form", () => {
+    const x = [0, 1, Number.NaN];
+    const y = [0, 1, 5];
+    const m = mountLayer({ positions: { x, y }, weightsA: null, weightsB: null });
+    expect(m.layer.state.totalB).toBe(2); // the host leaves out the unplaced point
+    const { x: vx, y: vy } = m.layer.state.lease!;
+    m.setProps({ positions: { x: { ...vx }, y: { ...vy }, n: 3 } as never }); // the same upload, as GPU axes
+    expect(m.layer.state.totalB).toBe(3); // the GPU form cannot read them, so counts every point
+  });
+
+  it("weights given while positions were rejected apply when the same points come back", () => {
+    const m = mountLayer({ positions: { x: X, y: Y } });
+    const set = updates(m);
+    set({ positions: { bad: true, x: X, y: Y } as never, weightsB: WA });
+    expect(m.layerErrors.map((e) => e.message).join()).toMatch(/bad positions/);
+    expect(m.layer.state.shown).toBeNull();
+    set({ positions: { x: X, y: Y } }); // the same points as before the rejection; weights unchanged since
+    expect(m.layer.state.totalB).toBe(50); // WA's total, not WB's (34)
+    expect(m.layer.state.shown).not.toBeNull();
+  });
 
   it("host columns as `positions` read on the host: no extent asked, and a new object for them changes nothing", () => {
     const { setProps } = mountLayer({ positions: { x: X, y: Y } });

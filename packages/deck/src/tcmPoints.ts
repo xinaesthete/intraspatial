@@ -72,8 +72,9 @@ export function packTcmWeights(
   const all = new Extent();
   let totalB = 0;
   for (let i = 0; i < n; i++) {
-    const px = coords ? coords.x(i) : 0;
-    const py = coords ? coords.y(i) : 0;
+    // As f32, as the render reads them: 1e40 is finite here but Infinity there, so left out.
+    const px = coords ? Math.fround(coords.x(i)) : 0;
+    const py = coords ? Math.fround(coords.y(i)) : 0;
     if (!Number.isFinite(px) || !Number.isFinite(py)) continue; // left out: zeros already
     all.add(px, py);
     const ai = weightsA ? clean(weightsA[i]) : 1;

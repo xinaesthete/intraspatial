@@ -22,6 +22,13 @@ describe("packTcmPoints", () => {
     expect(p.boundsAll).toEqual([0, 0, 1, 1]);
   });
 
+  it("judges coordinates as f32, as the render reads them: 1e40 is left out, not a bound", () => {
+    const p = packTcmPoints([0, 1, 1e40], [0, 1, 2]);
+    expect(p.boundsAll).toEqual([0, 0, 1, 1]);
+    expect(p.totalB).toBe(2);
+    expect(p.wB[2]).toBe(0);
+  });
+
   it("defaults each weighting to every point, and never packs a zero-length buffer", () => {
     const p = packTcmPoints([3], [4]);
     expect(Array.from(p.wA)).toEqual([1]);

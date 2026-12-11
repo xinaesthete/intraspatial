@@ -321,6 +321,9 @@ type State = {
   device?: GPUDevice;
   /** The points, from core's positions registry. */
   lease?: PositionsLease;
+  /** Whether the points the lease holds came from the host (so are read there too) or only from the
+   *  GPU. A change of form is a change of points for what the layer sums on the host. */
+  hostMode?: boolean;
   pointCount: number;
   /** The weights this layer uploaded, one f32 per point; kept across weight changes and grown. */
   ownWeights?: GPUBuffer;
@@ -446,6 +449,8 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     const s = this.state;
     s.current = this;
     if (!s.ready) return;
+    // First: a rejected input below returns early, and a later update would not see this change.
+    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     const triggers = changeFlags.updateTriggersChanged;
     const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
     const positionsChanged =
@@ -477,7 +482,6 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     ) {
       s.version++;
     }
-    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     // Cheap when the field on screen still serves: `planServes` decides.
     this.refresh();
   }
@@ -522,7 +526,13 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       this.fail(e instanceof Error ? e.message : String(e));
       return null;
     }
+    // Recovering from rejected positions: updates meanwhile (weights) returned before they were
+    // applied, so the points count as changed and everything after them is redone.
+    const recovering = !s.positionsValid;
     s.positionsValid = true;
+    const hostMode = Boolean(hostCoords(source));
+    const modeChanged = s.lease !== undefined && s.hostMode !== hostMode;
+    s.hostMode = hostMode;
     const sameEntry = sameLease(s.lease, lease);
     if (sameEntry && !rewritten) {
       // The same points: keep the lease already held, which a pending extent may be waiting on.
@@ -535,7 +545,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     }
     s.lease = lease;
     s.pointCount = lease.n;
-    const changed = !sameEntry || rewritten || boundsChanged;
+    const changed = !sameEntry || rewritten || boundsChanged || recovering || modeChanged;
     const { bounds } = this.props;
     if (bounds) {
       s.dataBounds = bounds;
