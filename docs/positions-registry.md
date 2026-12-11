@@ -85,7 +85,7 @@ storage bindings allowed.
 
 | Input | Key | Cached | Invalidated by |
 |---|---|---|---|
-| Typed arrays | the array objects (`WeakMap`, per device) | the uploaded buffer(s) and the bounds | `invalidatePositions`, or the arrays being collected |
+| Host arrays | the array objects and the point count (per device) | the uploaded buffer and the bounds | `invalidatePositions` (uploads again); the entry ends when its last lease is released |
 | `GPUBuffer` views | `(buffer, offset, stride)` per axis | the bounds only; never uploaded, never destroyed | `invalidatePositions` |
 
 Layers call `invalidatePositions` when `updateTriggers: { positions }` changes, as #95 does for

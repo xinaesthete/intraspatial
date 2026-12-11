@@ -47,6 +47,7 @@ const shared = vi.hoisted(() => new Map<object, { buffer: { destroy(): void }; u
 vi.mock("intraspatial/gpu/spatial/positions", () => ({
   invalidatePositions() {},
   leasePositions(device: { createBuffer(p: { size: number; label: string }): FakeBuffer }, source: { x: ArrayLike<number> }) {
+    if ("bad" in source) throw new Error("leasePositions: bad positions");
     let entry = shared.get(source.x);
     if (!entry) {
       entry = { buffer: device.createBuffer({ size: source.x.length * 8, label: "positions" }), users: 0 };
@@ -314,6 +315,24 @@ describe("DensityLayer rejected weights", () => {
     expect(m.layer.state.shown).toBeNull();
 
     update(m, { weights: new FakeGPUBuffer(400) });
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).not.toBeNull();
+  });
+
+  it("shows nothing after positions are rejected, even from a splat in flight, until valid ones arrive", async () => {
+    const m = mountLayer(); // a splat in flight
+    const good = m.layer.props.x;
+    update(m, { positions: { bad: true, x: good, y: good } });
+    expect(m.layerErrors.map((e) => e.message).join()).toMatch(/bad positions/);
+    expect(m.layer.state.shown).toBeNull();
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).toBeNull(); // the in-flight splat did not publish
+    viewChange(m);
+    await flush();
+    expect(gpu.parked).toEqual([]);
+    update(m, { positions: { x: good, y: m.layer.props.y } });
     await release("splat");
     await release("fieldMax");
     expect(m.layer.state.shown).not.toBeNull();

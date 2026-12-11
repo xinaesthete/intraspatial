@@ -30,7 +30,7 @@ import { fieldMaxResident } from "intraspatial/gpu/spatial/fieldMax";
 import { invalidatePositions, leasePositions, type PositionsLease, type PositionsSource } from "intraspatial/gpu/spatial/positions";
 import { splatDensityResident } from "intraspatial/gpu/spatial/splatDensity";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
-import { hostColumns, sameLease } from "./leases";
+import { hostCoords, sameLease } from "./leases";
 import { maxFiniteWeight } from "./packPoints";
 
 /** An RGB or RGBA colour, components 0–255 (deck's convention). */
@@ -330,6 +330,9 @@ type State = {
    *  shown meanwhile. (No binding means every weight is 1 — which would draw every point, not the
    *  host's filter.) */
   weightsValid: boolean;
+  /** False after `positions` were rejected, until a later update leases some: as for weights, the
+   *  field of the points before is not shown meanwhile. */
+  positionsValid: boolean;
   dataBounds: Bounds | null;
   field?: GPUBuffer;
   fieldWrap?: Buffer;
@@ -399,6 +402,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       ready: false,
       maxWeight: 1,
       weightsValid: true,
+      positionsValid: true,
     };
     this.state = s;
     const device = this.context.device;
@@ -513,9 +517,12 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       if (rewritten) invalidatePositions(s.device!, source);
       lease = leasePositions(s.device!, source);
     } catch (e) {
+      s.positionsValid = false;
+      s.shown = null;
       this.fail(e instanceof Error ? e.message : String(e));
       return null;
     }
+    s.positionsValid = true;
     const sameEntry = sameLease(s.lease, lease);
     if (sameEntry && !rewritten) {
       // The same points: keep the lease already held, which a pending extent may be waiting on.
@@ -549,7 +556,11 @@ export class DensityLayer extends Layer<DensityLayerProps> {
         layer.refresh();
         layer.setNeedsRedraw();
       })
-      .catch((e: unknown) => this.raiseError(e instanceof Error ? e : new Error(String(e)), "DensityLayer bounds"));
+      .catch((e: unknown) => {
+        // A lease this layer has let go of may reject (its value was released): not this layer's error.
+        if (s.finalized || s.lease !== lease) return;
+        this.raiseError(e instanceof Error ? e : new Error(String(e)), "DensityLayer bounds");
+      });
     return changed;
   }
 
@@ -598,10 +609,9 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     s.ownWeights = this.grow(s.ownWeights, bytes, "weights");
     if (n > 0) s.device!.queue.writeBuffer(s.ownWeights, 0, f32.buffer, f32.byteOffset, n * 4);
     s.weights = s.ownWeights;
-    // Only the fallback splat needs the maximum: no scan where blending does the work. Columns on
-    // the host let it skip the weights of unplaced points; other positions cannot be read here.
-    const columns = hostColumns(this.positionsSource());
-    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, columns) || 1);
+    // Only the fallback splat needs the maximum: no scan where blending does the work. Positions on
+    // the host let it skip the weights of unplaced points; axes only on the GPU cannot be read here.
+    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, hostCoords(this.positionsSource())) || 1);
     return true;
   }
 
@@ -676,7 +686,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       s.again = true;
       return;
     }
-    const input = s.weightsValid ? this.planInput() : null;
+    const input = s.weightsValid && s.positionsValid ? this.planInput() : null;
     if (!input) {
       s.shown = null;
       return;
@@ -736,8 +746,8 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     // Finalized during an await: submit nothing more. What the kernels hold is retired, not destroyed.
     if (s.finalized) return;
     await fieldMaxResident(s.field, cells, s.max!, s.device);
-    // Finalized, or the weights were rejected meanwhile: this field is not one to show.
-    if (s.finalized || !s.weightsValid) return;
+    // Finalized, or the weights or positions were rejected meanwhile: this field is not one to show.
+    if (s.finalized || !s.weightsValid || !s.positionsValid) return;
     // Both submitted; queue order puts them before any draw recorded from here on.
     s.shown = plan;
     s.shownVersion = version;

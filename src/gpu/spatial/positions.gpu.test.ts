@@ -118,6 +118,37 @@ describe("positions registry", () => {
     lease.release();
   });
 
+  it("treats columns grown in place as other points", async () => {
+    const device = await getDevice();
+    const x = [0, 1];
+    const y = [0, 1];
+    const before = leasePositions(device, { x, y });
+    x.push(5);
+    y.push(-3);
+    const after = leasePositions(device, { x, y });
+    expect(after.n).toBe(3);
+    expect(await after.extent2).toEqual({ min: [0, -3], max: [5, 1] });
+    expect(before.n).toBe(2);
+    before.release();
+    after.release();
+  });
+
+  it("measures an upload whose lease was released while its extent was pending; refuses a caller's buffer", async () => {
+    const device = await getDevice();
+    const own = leasePositions(device, { x: new Float32Array([1, 3]), y: new Float32Array([2, 4]) });
+    const pendingOwn = own.extent2;
+    own.release();
+    // Not null, which would mean "no finite points".
+    expect(await pendingOwn).toEqual({ min: [1, 2], max: [3, 4] });
+
+    const buffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const theirs = leasePositions(device, { x: { buffer, offset: 0, stride: 2 }, y: { buffer, offset: 1, stride: 2 }, n: 2 });
+    const pendingTheirs = theirs.extent2;
+    theirs.release();
+    await expect(pendingTheirs).rejects.toThrow(/released/);
+    buffer.destroy();
+  });
+
   it("takes a caller's GPU buffer as it is, keyed by buffer, offset and stride", async () => {
     const device = await getDevice();
     const xy = new Float32Array([3, -1, 5, 2, -7, 4]);

@@ -51,6 +51,25 @@ describe("pointsPositions", () => {
     lease.release();
   });
 
+  it("reads vec3 points as [x, y, z]", async () => {
+    const device = await getDevice();
+    const buffer = await nodeBackend.upload(new Float32Array([1, 2, 3, 4, 5, 6]));
+    const v: FieldValue = { shape: { kind: "points", n: 2 }, dtype: "f32", element: { kind: "vec", n: 3 }, buffer };
+    const lease = leasePositions(device, pointsPositions(v));
+    expect(await lease.extent3).toEqual({ min: [1, 2, 3], max: [4, 5, 6] });
+    lease.release();
+    nodeBackend.release(buffer);
+  });
+
+  it("refuses points that are not coordinates", async () => {
+    const buffer = await nodeBackend.upload(new Float32Array(4));
+    expect(() => pointsPositions({ shape: { kind: "points", n: 4 }, dtype: "u32", buffer })).toThrow(/u32/);
+    expect(() => pointsPositions({ shape: { kind: "points", n: 1 }, dtype: "f32", element: { kind: "quaternion" }, buffer })).toThrow(
+      /quaternion/,
+    );
+    nodeBackend.release(buffer);
+  });
+
   it("refuses a value that is not resident points", async () => {
     expect(() => pointsPositions({ shape: { kind: "points", n: 2 }, dtype: "f32", data: new Float32Array(4) })).toThrow(/resident/);
     expect(() => pointsPositions({ shape: { kind: "scalar" }, dtype: "f32", data: new Float32Array(1) } as never)).toThrow(/not points/);

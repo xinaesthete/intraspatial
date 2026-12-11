@@ -15,6 +15,7 @@
 // corner of the data gets a grid over that corner, not over everything.
 
 import type { Bounds } from "./fieldPlan";
+import type { HostCoords } from "./leases";
 
 export interface PackedPoints {
   /** [x, y, w] per point; at least one point's worth, so the buffer is never zero-sized. */
@@ -59,13 +60,13 @@ const isFiniteF32 = (v: number) => Number.isFinite(Math.fround(v));
 
 /** The largest finite weight among the placed points (0 if none is positive) — the atomic splat's
  *  fixed-point scale. A point the splat leaves out (a non-finite coordinate) must not set it: one
- *  huge weight there would scale every real contribution down to nothing. Without host `columns`
+ *  huge weight there would scale every real contribution down to nothing. Without host `coords`
  *  (positions only on the GPU) every point counts as placed. */
-export function maxFiniteWeight(weights: ArrayLike<number>, n: number, columns?: { x: ArrayLike<number>; y: ArrayLike<number> }): number {
+export function maxFiniteWeight(weights: ArrayLike<number>, n: number, coords?: HostCoords): number {
   let m = 0;
   for (let i = 0; i < n; i++) {
     const w = Math.fround(weights[i]!);
-    if (w > m && w !== Infinity && (!columns || (isFiniteF32(columns.x[i]!) && isFiniteF32(columns.y[i]!)))) m = w;
+    if (w > m && w !== Infinity && (!coords || (isFiniteF32(coords.x(i)) && isFiniteF32(coords.y(i))))) m = w;
   }
   return m;
 }

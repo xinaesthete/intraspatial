@@ -109,6 +109,9 @@ function idOf(o: object): number {
 const isGpuPositions = (s: PositionsSource): s is Positions => "n" in s && "x" in s && typeof s.x === "object" && "stride" in s.x;
 const isArraySource = (s: PositionsSource): s is { array: ArrayLike<number>; n: number; cols: 2 | 3; order: "C" | "F" } => "array" in s;
 
+const columnsN = (s: { x: ArrayLike<number>; y: ArrayLike<number>; z?: ArrayLike<number> }) =>
+  Math.min(s.x.length, s.y.length, s.z?.length ?? Infinity);
+
 const axisKey = (a: AxisView | undefined) => (a ? `${idOf(a.buffer)}@${a.offset}/${a.stride}` : "-");
 
 function keyOf(source: PositionsSource): string {
@@ -117,7 +120,8 @@ function keyOf(source: PositionsSource): string {
     return `${owner}:${source.n}:${axisKey(source.x)}:${axisKey(source.y)}:${axisKey(source.z)}`;
   }
   if (isArraySource(source)) return `array:${idOf(source.array)}:${source.n}:${source.cols}:${source.order}`;
-  return `columns:${idOf(source.x)}:${idOf(source.y)}:${source.z ? idOf(source.z) : "-"}`;
+  // The length is in the key: columns grown in place are other points, needing a bigger upload.
+  return `columns:${columnsN(source)}:${idOf(source.x)}:${idOf(source.y)}:${source.z ? idOf(source.z) : "-"}`;
 }
 
 /** Positions on `device` for `source`, shared with every other lease of the same source. */
@@ -145,7 +149,9 @@ export function leasePositions(device: GPUDevice, source: PositionsSource): Posi
 export function invalidatePositions(device: GPUDevice, source: PositionsSource): void {
   const entry = registries.get(device)?.get(keyOf(source));
   if (!entry) return;
-  if (entry.owned) upload(device, entry.owned, entry.source, entry.positions.n);
+  // From `source`, not the entry's: the same key means the same arrays, even if the descriptor the
+  // entry was made from has since been pointed at others.
+  if (entry.owned) upload(device, entry.owned, source, entry.positions.n);
   entry.extents = undefined;
 }
 
@@ -206,9 +212,7 @@ function free(entry: Entry): void {
 function makeEntry(device: GPUDevice, key: string, source: PositionsSource): Entry {
   if (isGpuPositions(source)) return { key, source, positions: { ...source }, users: 0, running: 0, released: false, forgotten: false };
   // One buffer per source. Columns go in column-major, so every form is at most cols·n floats.
-  const { n, cols } = isArraySource(source)
-    ? { n: source.n, cols: source.cols }
-    : { n: Math.min(source.x.length, source.y.length, source.z?.length ?? Infinity), cols: source.z ? 3 : 2 };
+  const { n, cols } = isArraySource(source) ? { n: source.n, cols: source.cols } : { n: columnsN(source), cols: source.z ? 3 : 2 };
   const owned = device.createBuffer({
     label: `positions:${key}`,
     size: Math.max(16, n * cols * 4),
@@ -351,6 +355,7 @@ function getCtx(device: GPUDevice): Promise<Ctx> {
   return ctx;
 }
 
+const RELEASED = "positions: the lease was released before its extent was read";
 const FORGOTTEN = "positions: the value these points belonged to was released; its buffer now holds another";
 
 function extentsOf(device: GPUDevice, entry: Entry): Promise<{ e2: Extent | null; e3: Extent | null }> {
@@ -369,10 +374,11 @@ function extentsOf(device: GPUDevice, entry: Entry): Promise<{ e2: Extent | null
 async function computeExtents(device: GPUDevice, entry: Entry): Promise<{ e2: Extent | null; e3: Extent | null }> {
   const { pipeline, uni } = await getCtx(device);
   const { x, y, z, n } = entry.positions;
-  // Released while the pipeline compiled: nobody is waiting, so read nothing.
-  if (entry.released) return { e2: null, e3: null };
   // Forgotten meanwhile: the buffer may hold the next value now, which must not be measured as this.
   if (entry.forgotten) throw new Error(FORGOTTEN);
+  // Released meanwhile: an upload of ours is kept until this settles, so it is measured as asked. A
+  // caller's own buffer may be gone by now; say so rather than answer null ("no finite points").
+  if (entry.released && !entry.owned) throw new Error(RELEASED);
   const who = "positions:extent";
   // No await from here to the submit: the uniform buffer is shared by every entry on the device.
   const bx = bindAxis(device, x, n, who);

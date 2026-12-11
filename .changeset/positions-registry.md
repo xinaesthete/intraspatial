@@ -20,7 +20,7 @@ the GPU instead of a host scan. `updateTriggers: { positions }` announces an in-
 point with a non-finite coordinate itself. `packTcmWeights` packs the two weightings alone.
 
 Graph `points` values: `pointsPositions(value)` (from `intraspatial/graph`) gives a resident points
-value's axes for `leasePositions`, keyed by the value's lease rather than its buffer, and the buffer
+value's axes for `leasePositions` (`[x, y]`, or `[x, y, z]` for vec3 points; other layouts are refused), keyed by the value's lease rather than its buffer, and the buffer
 pool calls the new `forgetPositions` when the lease comes back, so a reused buffer never carries the
 previous value's extents.
 

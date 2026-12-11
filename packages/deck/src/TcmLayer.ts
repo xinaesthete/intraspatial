@@ -39,7 +39,7 @@ import { type KernelSpec, TOPHAT } from "intraspatial/spatial/kernels";
 import type { Color } from "./DensityLayer";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
 import { fitSide, planMarks } from "./tcmPlan";
-import { hostColumns, sameLease } from "./leases";
+import { hostCoords, sameLease } from "./leases";
 import { densityOver, packTcmWeights } from "./tcmPoints";
 
 export type TcmLayerProps = {
@@ -51,10 +51,10 @@ export type TcmLayerProps = {
    *  given, it is used in place of `x` and `y`. After rewriting them in place, set
    *  `updateTriggers: { positions: <anything new> }`.
    *
-   *  Host columns (`x`/`y`, or `positions: { x, y }`) are also read on the host, to leave points with
-   *  a non-finite coordinate out of ρ_B's total and to fit the grid to the A cells. Other forms are
-   *  not: such points still count in ρ_B's total (the render leaves them out), and the grid is fitted
-   *  to every point, from the registry's extent. */
+   *  Positions on the host (columns or an array) are also read there, to leave points with a
+   *  non-finite coordinate out of ρ_B's total and to fit the grid to the A cells. Axes only on the GPU
+   *  are not: such points still count in ρ_B's total (the render leaves them out), and the grid is
+   *  fitted to every point, from the registry's extent. */
   positions?: PositionsSource | null;
   /** Type A's weight per point: 1 for a cell of type A, 0 otherwise (default: every point). Γ is
    *  about where these cells sit. A non-finite or negative weight counts as 0, and a point with a
@@ -478,7 +478,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
     }
     s.lease = lease;
     s.pointCount = lease.n;
-    if (changed && !hostColumns(source)) {
+    if (changed && !hostCoords(source)) {
       // Other points: no bounds until the GPU says. The same points rewritten: keep the last.
       if (!rewritten) s.boundsA = s.boundsAll = null;
       this.awaitExtent(lease);
@@ -501,19 +501,23 @@ export class TcmLayer extends Layer<TcmLayerProps> {
         layer.refresh();
         layer.setNeedsRedraw();
       })
-      .catch((e: unknown) => this.raiseError(e instanceof Error ? e : new Error(String(e)), "TcmLayer bounds"));
+      .catch((e: unknown) => {
+        // A lease this layer has let go of may reject (its value was released): not this layer's error.
+        if (s.finalized || s.lease !== lease) return;
+        this.raiseError(e instanceof Error ? e : new Error(String(e)), "TcmLayer bounds");
+      });
   }
 
   private uploadWeights(): void {
     const s = this.state;
     const { weightsA, weightsB } = this.props;
-    const columns = hostColumns(this.positionsSource());
-    const p = packTcmWeights(s.pointCount, weightsA, weightsB, columns);
+    const coords = hostCoords(this.positionsSource());
+    const p = packTcmWeights(s.pointCount, weightsA, weightsB, coords);
     s.wA = this.write(s.wA, "weightsA", p.wA);
     s.wB = this.write(s.wB, "weightsB", p.wB);
     s.totalB = p.totalB;
-    // Without host columns the bounds come from the registry's extent (`awaitExtent`).
-    if (columns) {
+    // Without host coordinates the bounds come from the registry's extent (`awaitExtent`).
+    if (coords) {
       s.boundsA = p.boundsA;
       s.boundsAll = p.boundsAll;
     }
