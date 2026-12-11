@@ -9,22 +9,18 @@
 // registry keys these by name so the React Flow palette can list and instantiate
 // them.
 
+import type { z } from "zod";
 import type { GpuBackend } from "./backend";
-import type { Basis, Dtype, ElementType, FieldRole, FieldValue, ResolvedPlacement, Shape, ShapeKind, TensorAxis } from "./handle";
+import { opDefaults } from "./defineOp";
+import type { OpDescriptor, OpHelp, PortDecl } from "./descriptor";
+import type { Basis, ElementType, FieldRole, FieldValue, ResolvedPlacement, Shape, ShapeKind, TensorAxis } from "./handle";
 import type { Warp } from "./warp";
 
-export interface PortSpec {
-  name: string;
-  /** Which shape kinds may connect here. A single kind, or `"any"` for pass-through
-   *  ops; used by the UI to validate edges. */
-  kind: ShapeKind | "any";
-  dtype?: Dtype;
-  /** For `kind: "bundle"`: which bundle type, and what is in it (ADR-0023). Static, so the
-   *  palette and the hover tooltip can say what a port carries BEFORE the graph has run — "a
-   *  bundle" on its own tells a reader nothing. The parts' sizes still come from the run; these
-   *  are the names, which are the part of it that never changes. */
-  bundle?: { readonly name: string; readonly parts: readonly string[] };
-}
+export type { OpHelp } from "./descriptor";
+
+/** A port of an `OpType`: a descriptor port over intraspatial's shape kinds, or `"any"` for
+ *  pass-through ops. */
+export type PortSpec = PortDecl<ShapeKind | "any">;
 
 export type ParamType = "number" | "int" | "enum" | "bool";
 
@@ -66,15 +62,6 @@ export interface ParamSpec {
 
 export type Params = Record<string, unknown>;
 
-/** Rich help for a node, shown in a tooltip/inspector beyond the one-line `describe`.
- *  `math` is a LaTeX/KaTeX source string rendered as display math by the UI. */
-export interface OpHelp {
-  /** Longer prose explanation. */
-  detail?: string;
-  /** Display-math source (LaTeX), e.g. `z\\,w=(ac-bd)+(ad+bc)i`. */
-  math?: string;
-}
-
 export interface ExecCtx {
   backend: GpuBackend;
 }
@@ -82,6 +69,12 @@ export interface ExecCtx {
 export interface OpType {
   /** Registry key, e.g. "convolveSeparable". */
   name: string;
+  /** Bumped when the same params and inputs would give a different result (ADR-0026). Absent ⇒ 1:
+   *  every op started there. */
+  version?: number;
+  /** The zod-schema descriptor this op was made from (`defineOp`), when it was. `descriptorOf`
+   *  returns it as it is; an op without one is lifted from `params`. */
+  descriptor?: OpDescriptor<z.ZodObject, ShapeKind | "any">;
   /** Display label + one-line description for the palette. */
   label: string;
   describe?: string;
@@ -170,9 +163,7 @@ export function param<T>(params: Params, spec: ParamSpec): T {
 
 /** Default params for an op type (all declared defaults). */
 export function defaultParams(op: OpType): Params {
-  const out: Params = {};
-  for (const p of op.params) out[p.name] = p.default;
-  return out;
+  return opDefaults(op);
 }
 
 /** True when every host-resident output is all-finite. A **test** helper: the executor no

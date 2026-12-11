@@ -24,7 +24,8 @@ if (dirs.length === 0) {
 }
 
 // `from "./x"`, `import("./x")`, `import "./x"` — relative (or `#src/`) specifiers with no extension.
-const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?\/[^"']*?|#src\/[^"']*?)\2/g;
+// A bare `.` or `..` too: tsc writes `import("..")` when it names an inferred type by a parent index.
+const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?(?:\/[^"']*?)?|#src\/[^"']*?)\2/g;
 
 function* walk(dir) {
   for (const name of readdirSync(dir)) {
@@ -45,6 +46,8 @@ function fromAlias(file, root, spec) {
 function withExtension(file, spec) {
   const base = resolve(dirname(file), spec);
   const ext = file.endsWith(".d.ts") ? ".d.ts" : ".js";
+  // `.` and `..` name a directory, never a sibling file of the same name.
+  if (spec === "." || spec === "..") return existsSync(join(base, `index${ext}`)) ? `${spec}/index.js` : undefined;
   if (existsSync(`${base}${ext}`)) return `${spec}.js`;
   if (existsSync(join(base, `index${ext}`))) return `${spec.replace(/\/$/, "")}/index.js`;
   return undefined;
