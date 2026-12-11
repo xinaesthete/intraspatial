@@ -1,0 +1,176 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
+import { descriptorOf, paramSpecsOf } from "./defineOp";
+import {
+  controlsOf,
+  defaultParamsOf,
+  defineDescriptor,
+  expandInputs,
+  groupPortKey,
+  inputProblems,
+  outputsOf,
+  paramsJSONSchema,
+  parseGroupPortKey,
+  portsNamed,
+} from "./descriptor";
+import type { ParamSpec } from "./op";
+import { thresholdOp } from "./ops/threshold";
+import { listOps } from "./registry";
+import "./ops/index";
+
+// MDV's zonal statistics and anchor screen, as descriptors: the cases MDV#789 asked the descriptor
+// to cover (port groups, outputs derived from params, the three kinds of control).
+const STATS = ["median", "iqr", "mean", "supportFraction"] as const;
+
+const zonalStats = defineDescriptor({
+  name: "zonalStats",
+  version: 1,
+  label: "Zonal statistics",
+  category: "Spatial & TDA",
+  inputs: [
+    { name: "regions", kind: "regions" },
+    { name: "frame", kind: "frame", optional: true },
+    { name: "channels", kind: "raster", many: { min: 1, member: "channel" } },
+    { name: "support", kind: "raster", many: { member: "support raster" } },
+  ],
+  outputs: [{ name: "table", kind: "columns" }],
+  params: z.object({
+    stats: z.array(z.enum(STATS)).min(1).default(["median", "iqr", "supportFraction"]).meta({ label: "Statistics", widget: "multiselect" }),
+    support: z.record(z.string(), z.array(z.string())).default({}).meta({ help: "support rasters per channel" }),
+    minSupportFraction: z.number().min(0).max(1).default(0).meta({ step: 0.05 }),
+  }),
+  deriveOutputs: ({ params, groups }) =>
+    (groups.channels ?? []).flatMap((c) => params.stats.map((s) => ({ name: `${c}_${s}`, kind: "column", group: c }))),
+  readers: [{ op: "anchorScreen", label: "Show screen", wire: { anchor: "collagen_median" } }],
+});
+
+describe("port groups", () => {
+  const groups = { channels: ["collagen", "Cu"], support: ["tissue"] };
+
+  it("expand to one port per member, keyed group/member", () => {
+    const ports = expandInputs(zonalStats, groups);
+    expect(ports.map((p) => p.name)).toEqual(["regions", "frame", "channels/collagen", "channels/Cu", "support/tissue"]);
+    expect(ports[2]).toMatchObject({ kind: "raster", label: "collagen", group: "channels" });
+  });
+
+  it("key a member by its first slash only", () => {
+    expect(parseGroupPortKey(groupPortKey("channels", "a/b"))).toEqual({ group: "channels", member: "a/b" });
+    expect(parseGroupPortKey("regions")).toBeUndefined();
+  });
+
+  it("reject a shape the descriptor forbids", () => {
+    expect(() => expandInputs(zonalStats, { channels: [] })).toThrow(/wants 1/);
+    expect(() => expandInputs(zonalStats, { channels: ["a", "a"] })).toThrow(/repeats/);
+    expect(() => expandInputs(zonalStats, { channels: ["a"], bands: ["b"] })).toThrow(/no input group "bands"/);
+  });
+
+  it("say which inputs a node lacks or has spare", () => {
+    const raster = { kind: "raster", element: "imc", channel: 3 };
+    const inputs = { regions: { kind: "node", node: "grid" }, "channels/collagen": raster, "channels/Zn": raster };
+    expect(inputProblems(zonalStats, groups, inputs)).toEqual([
+      'missing input "channels/Cu"',
+      'missing input "support/tissue"',
+      'no input port "channels/Zn"',
+    ]);
+  });
+});
+
+describe("derived outputs", () => {
+  it("follow the params and the shape", () => {
+    const outs = outputsOf(zonalStats, { params: { stats: ["median"] }, groups: { channels: ["collagen", "Cu"] } });
+    expect(outs.map((o) => o.name)).toEqual(["collagen_median", "Cu_median"]);
+    // Defaults apply: the params are parsed before derivation.
+    expect(outputsOf(zonalStats, { params: {}, groups: { channels: ["Cu"] } })).toHaveLength(3);
+  });
+
+  it("let an edge take a column group by name", () => {
+    const outs = outputsOf(zonalStats, { params: {}, groups: { channels: ["collagen", "Cu"] } });
+    expect(portsNamed(outs, "Cu").map((o) => o.name)).toEqual(["Cu_median", "Cu_iqr", "Cu_supportFraction"]);
+    expect(portsNamed(outs, "Cu_iqr").map((o) => o.name)).toEqual(["Cu_iqr"]);
+    expect(portsNamed(outs, undefined)).toEqual([]);
+  });
+
+  it("reject params the schema refuses", () => {
+    expect(() => outputsOf(zonalStats, { params: { stats: ["mode"] }, groups: { channels: ["Cu"] } })).toThrow();
+  });
+
+  it("fall back to the declared outputs", () => {
+    expect(outputsOf(thresholdOp.descriptor!, { params: {} }).map((o) => o.name)).toEqual(["out"]);
+  });
+});
+
+describe("controls", () => {
+  it("separate value edits, shape changes and reader actions", () => {
+    const c = controlsOf(zonalStats);
+    expect(c.values.map((v) => [v.name, v.label])).toEqual([
+      ["stats", "Statistics"],
+      ["support", "support"],
+      ["minSupportFraction", "minSupportFraction"],
+    ]);
+    expect(c.values[0]!.schema).toMatchObject({ widget: "multiselect", items: { enum: [...STATS] } });
+    expect(c.shape.map((g) => g.name)).toEqual(["channels", "support"]);
+    expect(c.readers).toEqual([{ op: "anchorScreen", label: "Show screen", wire: { anchor: "collagen_median" } }]);
+  });
+});
+
+describe("params", () => {
+  it("carry their meta into the JSON form", () => {
+    const { properties, required } = paramsJSONSchema(zonalStats.params);
+    expect(properties.minSupportFraction).toMatchObject({ type: "number", minimum: 0, maximum: 1, step: 0.05, default: 0 });
+    expect(required).toEqual([]);
+    expect(defaultParamsOf(zonalStats)).toEqual({ stats: ["median", "iqr", "supportFraction"], support: {}, minSupportFraction: 0 });
+  });
+
+  it("are typed in .meta()", () => {
+    // @ts-expect-error `step` is a number (the GlobalMeta augmentation in descriptor.ts)
+    expect(z.number().meta({ step: "0.1" }).meta()).toEqual({ step: "0.1" });
+  });
+
+  it("give the ParamSpecs a ParamType can hold, and leave the rest to the JSON form", () => {
+    expect(paramSpecsOf(zonalStats).map((s) => s.name)).toEqual(["minSupportFraction"]);
+  });
+});
+
+describe("defineDescriptor", () => {
+  const base = { name: "x", label: "X", inputs: [], outputs: [], params: z.object({}) };
+  it("wants an integer version from 1", () => {
+    expect(() => defineDescriptor({ ...base, version: 0 })).toThrow(/version/);
+    expect(() => defineDescriptor({ ...base, version: 1.5 })).toThrow(/version/);
+  });
+  it("keeps / out of port names", () => {
+    expect(() => defineDescriptor({ ...base, version: 1, inputs: [{ name: "a/b", kind: "grid" }] })).toThrow(/"\/"/);
+  });
+});
+
+describe("OpType as descriptor + runtime", () => {
+  it("threshold derives the ParamSpecs it used to declare", () => {
+    expect(thresholdOp.version).toBe(1);
+    expect(thresholdOp.params).toEqual([
+      { name: "thresh", type: "number", default: 0.5, min: -10, max: 10, step: 0.01 },
+      { name: "soft", type: "bool", default: false, describe: "logistic ramp instead of a hard step" },
+      { name: "softness", type: "number", default: 10, min: 0.1, max: 100, step: 0.1 },
+    ]);
+    expect(descriptorOf(thresholdOp)).toBe(thresholdOp.descriptor);
+  });
+
+  // Every op not yet migrated still reads as a descriptor, and lifting loses nothing a ParamSpec says.
+  const normalise = (specs: readonly ParamSpec[]) =>
+    specs.map((s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as ParamSpec);
+
+  it.each(listOps().map((op) => [op.name, op] as const))("%s lifts to a descriptor and back", (_, op) => {
+    const desc = descriptorOf(op);
+    expect(desc.version).toBe(op.version ?? 1);
+    expect(normalise(paramSpecsOf(desc))).toEqual(normalise(op.params));
+  });
+});
+
+describe("runtime-free", () => {
+  // A host imports intraspatial/graph/descriptor for the vocabulary alone: no TypeGPU, no WebGPU, no
+  // registry. Only zod may be a value import.
+  it.each(["descriptor.ts", "defineOp.ts"])("%s imports values from zod only", (file) => {
+    const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    const valueImports = [...src.matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]);
+    for (const spec of valueImports) expect(["zod", "./descriptor"]).toContain(spec);
+  });
+});

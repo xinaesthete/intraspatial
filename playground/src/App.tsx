@@ -6,7 +6,7 @@ import "./styles.css";
 import type { EdgeChange, NodeChange } from "@xyflow/react";
 import { applyEdgeChanges, applyNodeChanges } from "@xyflow/react";
 import type { FieldValue, GraphMemo, SimState } from "../../src/gpu/graph";
-import { createMemo, createSimState } from "../../src/gpu/graph";
+import { createMemo, createSimState, OP_CATEGORIES } from "../../src/gpu/graph";
 import type { NodeData } from "./buildGraph";
 import { advanceNode, graphHasFeedback, runNode } from "./buildGraph";
 import { CommandPalette } from "./CommandPalette";
@@ -33,7 +33,6 @@ import { InstanceNode } from "./InstanceNode";
 import { InterfaceNode } from "./InterfaceNode";
 import { MathTex } from "./Math";
 import { OpNode } from "./OpNode";
-import { CATEGORY_ORDER } from "./opMeta";
 import { type BundleInfo, PortHoverContext } from "./PortHover";
 import { Preview } from "./Preview";
 import { kindColor } from "./portKinds";
@@ -66,7 +65,7 @@ function mkNode(id: string, opName: string, x: number, y: number): Node {
 }
 
 /** Group node specs by category, filtered by a query (matches label/name/category),
- *  ordered by CATEGORY_ORDER then alphabetically. Empty categories are dropped. */
+ *  ordered by OP_CATEGORIES then alphabetically. Empty categories are dropped. */
 function groupByCategory(specs: NodeSpec[], filter: string): { category: string; specs: NodeSpec[] }[] {
   const f = filter.trim().toLowerCase();
   const match = (s: NodeSpec) =>
@@ -79,8 +78,8 @@ function groupByCategory(specs: NodeSpec[], filter: string): { category: string;
     byCat.set(s.category, arr);
   }
   const rank = (c: string) => {
-    const i = CATEGORY_ORDER.indexOf(c);
-    return i < 0 ? CATEGORY_ORDER.length : i;
+    const i = OP_CATEGORIES.indexOf(c);
+    return i < 0 ? OP_CATEGORIES.length : i;
   };
   return [...byCat.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map((c) => ({ category: c, specs: byCat.get(c) ?? [] }));
 }

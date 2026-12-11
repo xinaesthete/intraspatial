@@ -3,7 +3,8 @@
 The ubiquitous language for the datasource / demand-pull / multiscale-rendering design
 (the flagship being an image/volume pyramid renderer for spatialdata.js & MDV). This
 document currently covers **only** that design; other subsystems in this repo (the dance
-sim, the HTJ2K codec, the op-graph internals) are not yet glossed here; evo/Mutator has its own
+sim, the HTJ2K codec, the op-graph internals) are not yet glossed here, apart from the terms an op
+graph shares with its host (below); evo/Mutator has its own
 glossary in [`src/evo/CONTEXT.md`](src/evo/CONTEXT.md).
 
 ## Language
@@ -173,3 +174,24 @@ chunk tinted by its chosen Level (okLCH ramp), with the frustum, the per-frame f
 the `q` dial. Shown as a **linked pair** beside the real render (shared camera); annotations can also
 be toggled *onto* the real view. Where the selection is made legible. Plane-in-3D is the lead case.
 _Avoid_: debug view, overlay.
+
+### Ops and hosts
+
+**Op descriptor**:
+What an op is, apart from any runtime: name, version, label, category, help, ports, port groups,
+params (a zod object), derived outputs and reader actions. Runtime-free; `OpType` is one plus the
+GPU runtime, MDV's `ComputedOp` one plus a host runtime ([ADR-0026](docs/decisions/0026-runtime-free-op-descriptor.md)).
+_Avoid_: op spec, op definition.
+
+**Port group**:
+A variable number of input ports of one kind, each named by the user (zonal statistics' channels).
+Its member names are the node's shape, stored apart from params.
+_Avoid_: variadic input, dynamic ports.
+
+**Host ref**:
+An input that is not an edge from another node: a stored column, a filter, a raster. Tagged by
+`kind`; intraspatial never interprets one.
+_Avoid_: external input, source (means the playground's param-seeded node).
+
+**Host resolver**:
+The host's function that turns a host ref into a value an op's runtime reads.

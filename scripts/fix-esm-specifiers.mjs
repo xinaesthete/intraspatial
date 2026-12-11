@@ -24,7 +24,8 @@ if (dirs.length === 0) {
 }
 
 // `from "./x"`, `import("./x")`, `import "./x"` — relative (or `#src/`) specifiers with no extension.
-const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?\/[^"']*?|#src\/[^"']*?)\2/g;
+// A bare `.` or `..` too: tsc writes `import("..")` when it names an inferred type by a parent index.
+const SPECIFIER = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?(?:\/[^"']*?)?|#src\/[^"']*?)\2/g;
 
 function* walk(dir) {
   for (const name of readdirSync(dir)) {

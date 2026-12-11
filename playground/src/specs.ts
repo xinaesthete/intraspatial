@@ -2,7 +2,7 @@
 // palette, the custom node, and the inspector treat them the same way.
 
 import type { OpHelp, ParamSpec } from "../../src/gpu/graph";
-import { getOp, listOps } from "../../src/gpu/graph";
+import { getOp, listOps, OTHER_CATEGORY } from "../../src/gpu/graph";
 import { OP_CATEGORY, OP_HELP } from "./opMeta";
 import { getSource, isSource, SOURCES } from "./sources";
 
@@ -28,7 +28,7 @@ export interface NodeSpec {
   params: ParamSpec[];
 }
 
-const categoryOf = (name: string, own?: string): string => own ?? OP_CATEGORY[name] ?? "Other";
+const categoryOf = (name: string, own?: string): string => own ?? OP_CATEGORY[name] ?? OTHER_CATEGORY;
 
 export function getSpec(name: string): NodeSpec {
   if (isSource(name)) {
