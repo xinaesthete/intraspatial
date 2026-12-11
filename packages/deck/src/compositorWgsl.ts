@@ -17,8 +17,8 @@
 export const COMPOSITOR_MAX_SOURCES = 4;
 /** Levels (shells) across all fields. */
 export const COMPOSITOR_MAX_LEVELS = 8;
-/** Bytes of the uniform block: frame (96) + boxes (4 × 32) + levels (8 × 32). */
-export const COMPOSITOR_UNIFORM_BYTES = 96 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32;
+/** Bytes of the uniform block: frame (112) + boxes (4 × 32) + levels (8 × 32). */
+export const COMPOSITOR_UNIFORM_BYTES = 112 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32;
 
 export const COMPOSITOR_WGSL = /* wgsl */ `\
 struct Frame {
@@ -28,6 +28,8 @@ struct Frame {
   rect: vec4<f32>,
   /** Most steps, shading (0 flat, 1 lit), fields, levels. */
   march: vec4<f32>,
+  /** Framebuffer pixels per pixel marched, along x and y: 1 at full resolution, more for a preview. */
+  scale: vec4<f32>,
 };
 struct Box {
   /** Low corner, and the voxel's edge. */
@@ -53,6 +55,9 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> field1: array<f32>;
 @group(0) @binding(4) var<storage, read> field2: array<f32>;
 @group(0) @binding(5) var<storage, read> field3: array<f32>;
+// The preview's second pass (upsampleMain) reads what the march drew at the lower resolution.
+@group(0) @binding(6) var preview: texture_2d<f32>;
+@group(0) @binding(7) var previewSampler: sampler;
 
 const NO_END = 1e30;
 
@@ -165,13 +170,15 @@ fn lay_crossings(before: array<f32, ${COMPOSITOR_MAX_SOURCES}>, after: array<f32
 
 @fragment
 fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  // Where this pixel is on the framebuffer (for a preview, the middle of the block it stands for).
+  let px = position.xy * u.frame.scale.xy;
   let r = u.frame.rect;
-  let ndc = vec2<f32>((position.x - r.x) / r.z * 2.0 - 1.0, 1.0 - (position.y - r.y) / r.w * 2.0);
+  let ndc = vec2<f32>((px.x - r.x) / r.z * 2.0 - 1.0, 1.0 - (px.y - r.y) / r.w * 2.0);
   // The line of sight from the near plane, measured in the fields' units.
   let p0 = unproject(ndc, -1.0);
   let dir = normalize(unproject(ndc, 0.0) - p0);
   // Deck's depth is WebGL's clip z mapped to 0..1. Where something opaque was drawn, the line ends.
-  let d = textureLoad(opaqueDepth, vec2<i32>(position.xy), 0);
+  let d = textureLoad(opaqueDepth, vec2<i32>(px), 0);
   var end = NO_END;
   if (d < 1.0) {
     end = dot(unproject(ndc, d * 2.0 - 1.0) - p0, dir);
@@ -221,5 +228,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     }
   }
   return acc;
+}
+
+/** A preview's second pass: what the march drew at the lower resolution, stretched over the framebuffer
+ *  (filtered) and laid over deck's picture. */
+@fragment
+fn upsampleMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let full = vec2<f32>(textureDimensions(preview)) * u.frame.scale.xy;
+  return textureSampleLevel(preview, previewSampler, position.xy / full, 0.0);
 }
 `;

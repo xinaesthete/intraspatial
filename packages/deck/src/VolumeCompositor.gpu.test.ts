@@ -41,7 +41,7 @@ const source = (field: GPUBuffer, levels: DenseFieldSource["levels"]): DenseFiel
 });
 
 /** Draws the sources over a cleared target, with deck's depth cleared to `depth`; RGBA bytes back. */
-async function composite(sources: DenseFieldSource[], depth = 1, views: CompositorView[] = [WHOLE]): Promise<Uint8Array> {
+async function composite(sources: DenseFieldSource[], depth = 1, views: CompositorView[] = [WHOLE], resolution = 1): Promise<Uint8Array> {
   const device = await getDevice();
   const color = device.createTexture({
     label: "test:compositor:color",
@@ -65,7 +65,7 @@ async function composite(sources: DenseFieldSource[], depth = 1, views: Composit
   device.queue.submit([clear.finish()]);
 
   const compositor = new VolumeCompositor(device);
-  compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0 });
+  compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0, resolution });
 
   const bytesPerRow = SIZE * 4;
   const out = device.createBuffer({
@@ -150,6 +150,32 @@ describe("VolumeCompositor", () => {
     // The left half's centre sees the sphere's centre; the right half is untouched.
     expect(Math.abs(pixel(bytes, SIZE / 4, SIZE / 2)[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
     expect(pixel(bytes, (SIZE * 3) / 4, SIZE / 2)).toEqual([0, 0, 0, 0]);
+    field.destroy();
+  });
+
+  it("previews at a lower resolution, stretched over the target", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const levels = [{ value: 0.5, color: RED }];
+    const [full, half, halfCut] = await Promise.all([
+      composite([source(field, levels)]),
+      composite([source(field, levels)], 1, [WHOLE], 0.5),
+      composite([source(field, levels)], depthAt(0), [WHOLE], 0.5),
+    ]);
+    const alpha = (bytes: Uint8Array, x: number, y: number) => pixel(bytes, x, y)[3]!;
+    // The same shells where the field is smooth, nothing past it, and the depth still ends the line.
+    expect(Math.abs(alpha(half, SIZE / 2, SIZE / 2) - alpha(full, SIZE / 2, SIZE / 2))).toBeLessThanOrEqual(3);
+    expect(pixel(half, 2, 2)).toEqual([0, 0, 0, 0]);
+    expect(Math.abs(alpha(halfCut, SIZE / 2, SIZE / 2) - shells(1, 128 / 255))).toBeLessThanOrEqual(3);
+    // Covering the same disc: total opacity within 5% of the full-resolution draw.
+    const total = (bytes: Uint8Array) => bytes.reduce((sum, v, i) => (i % 4 === 3 ? sum + v : sum), 0);
+    expect(Math.abs(total(half) / total(full) - 1)).toBeLessThan(0.05);
+
+    // A view's preview stays in its own rectangle.
+    const left: CompositorView = { viewProjectionMatrix: ORTHO, rect: [0, 0, SIZE / 2, SIZE] };
+    const halfLeft = await composite([source(field, levels)], 1, [left], 0.5);
+    expect(Math.abs(alpha(halfLeft, SIZE / 4, SIZE / 2) - shells(2, 128 / 255))).toBeLessThanOrEqual(3);
+    expect(pixel(halfLeft, (SIZE * 3) / 4, SIZE / 2)).toEqual([0, 0, 0, 0]);
     field.destroy();
   });
 });

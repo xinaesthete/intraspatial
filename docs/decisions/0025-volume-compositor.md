@@ -96,21 +96,27 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 | `VolumeCompositor.draw(target, views, sources)` | raw WebGPU, on the fields' own device: one fragment pass per view, scissored to its rectangle, blended (premultiplied) over `target.color`, each line of sight ended by `target.depth` |
 | Sources | up to **4** dense f32 fields (one storage binding each), each with its own box, and up to **8** levels across them, each with a colour and an opacity |
 | March | half a voxel of the finest field crossed. At each step every field is sampled; a level crossed since the last step is a shell, and shells met in one step are taken nearest first. Outside its box a field is 0, so box faces close cut shells. Lit from the viewer, two-sided |
+| Preview (`resolution` < 1) | the march runs into an `rgba16float` texture at that fraction of the size, each pixel reading deck's depth at the middle of its block. A second pass stretches it (filtered) over the target. Soft, and shells bleed about one preview pixel over opaque edges |
 | `compositeAfterDeck` | for `onAfterRender`: the canvas's colour and depth, deck's viewports and their rectangles (above) |
-| `useVolumeCompositor` (playground) | the compositor per device, and a `deck.redraw` when the sources change (deck cannot see them) |
+| `useVolumeCompositor` (playground) | the compositor per device, and a `deck.redraw` when the sources change (deck cannot see them). From `onInteractionStateChange`: preview at 0.5 while the view moves, then a full frame once it has been still for 200 ms |
 
 Checked:
 - **GPU test** (Dawn): an orthographic view through a radial field. It checks the opacity of one and
   of two walls, the line ending at the depth (between the walls, behind, in front), nested levels,
-  two fields met in order, and a view's rectangle. Breaking the depth cut fails it.
+  two fields met in order, and a view's rectangle. Breaking the depth cut fails it. The preview at
+  0.5 matches the full draw at the centre, keeps the depth cut and its view's rectangle, and covers
+  the same total opacity within 5%. Breaking its pixel mapping fails it.
+- **Frame cost** (Dawn; one 1022×1378 view, 3 fields of 160×160×38, 6 levels): about 60 ms at full
+  resolution, 23 ms at 0.5, 12 ms at 0.35. The noise between runs was large.
 - **Camera agreement on the page:** the compositor was drawn over the opaque `IsoSurfaceLayer`s at
   the same field. At 1.02× the level its shells sit hidden inside the opaque surfaces everywhere, and
   at 0.98× they cover them exactly. Before the viewport fix, 1.02× showed a band along every lower
   edge.
 
 Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
-it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out and no frame-cost
-measurement yet. The march uses deck's `viewProjectionMatrix` directly, so it is right for views
+it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out. A full frame costs
+tens of ms: each step reads 8 voxels per field from storage buffers, and empty space is marched like
+any other. The march uses deck's `viewProjectionMatrix` directly, so it is right for views
 whose common space is the layers' coordinates (OrbitView, default coordinate system), not for
 geospatial ones.
 
@@ -120,6 +126,6 @@ geospatial ones.
 |---|---|
 | Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
-| Frame cost | to measure (`useGpuFrameCost`) before phase 3 adds atlas lookups |
+| Frame cost | measured (above); the preview covers moving the view. Next levers, before phase 3 adds atlas lookups: 3D textures with hardware filtering (one sample instead of 8 loads; `r16float` filters without a feature) and skipping empty space with a coarse occupancy grid |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | deck's picking pass does not see the compositor; picking volumes goes through phase 2's depth |

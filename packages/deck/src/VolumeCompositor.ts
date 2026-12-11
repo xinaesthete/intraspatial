@@ -53,21 +53,34 @@ export interface CompositorOptions {
   readonly shading?: number;
   /** The most steps a pixel may take. */
   readonly maxSteps?: number;
+  /** Below 1, a preview: the march runs on fewer pixels (0.5: a quarter of them) and is stretched
+   *  over the framebuffer. Cheaper by about the square; soft, and shells bleed about a pixel of
+   *  the preview over the edges of opaque surfaces. For while the view is moving. Default 1. */
+  readonly resolution?: number;
 }
+
+/** The lowest `resolution` taken. */
+const MIN_RESOLUTION = 0.125;
+/** What a preview is marched into: premultiplied, filterable. */
+const PREVIEW_FORMAT: GPUTextureFormat = "rgba16float";
 
 /** Bytes between one view's uniforms and the next (WebGPU's offset alignment). */
 const STRIDE = Math.ceil(COMPOSITOR_UNIFORM_BYTES / 256) * 256;
 
 export class VolumeCompositor {
-  private readonly pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+  /** By target format and fragment entry point. */
+  private readonly pipelines = new Map<string, GPURenderPipeline>();
   private readonly module: GPUShaderModule;
   /** Bound in the field slots no source fills. */
   private readonly empty: GPUBuffer;
   private uniforms: GPUBuffer | null = null;
+  private previewTexture: GPUTexture | null = null;
+  private readonly sampler: GPUSampler;
 
   constructor(private readonly device: GPUDevice) {
     this.module = device.createShaderModule({ label: "intraspatial:volume-compositor", code: COMPOSITOR_WGSL });
     this.empty = device.createBuffer({ label: "intraspatial:volume-compositor:empty", size: 16, usage: GPUBufferUsage.STORAGE });
+    this.sampler = device.createSampler({ label: "intraspatial:volume-compositor:preview", magFilter: "linear", minFilter: "linear" });
   }
 
   /** Lays the sources' shells over `target.color`, each line of sight ended by `target.depth`.
@@ -82,11 +95,15 @@ export class VolumeCompositor {
     const usable = usableSources(sources);
     const levels = usable.flatMap((s, i) => s.levels.map((level) => ({ level, source: i }))).slice(0, COMPOSITOR_MAX_LEVELS);
     if (levels.length === 0 || views.length === 0) return;
-    const pipeline = this.pipeline(target.color.format);
+    const resolution = Math.min(1, Math.max(MIN_RESOLUTION, options.resolution ?? 1));
+    // Full resolution marches straight onto the target; a preview into a smaller texture first.
+    const marched = resolution < 1 ? this.preview(target.color, resolution) : target.color;
+    const scale: [number, number] = [target.color.width / marched.width, target.color.height / marched.height];
+    const pipeline = this.pipeline(marched.format);
     const uniforms = this.uniformBuffer(views.length);
     const block = new ArrayBuffer(STRIDE * views.length);
     views.forEach((view, i) =>
-      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, usable, levels, options),
+      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, scale, usable, levels, options),
     );
     device.queue.writeBuffer(uniforms, 0, block);
 
@@ -95,11 +112,16 @@ export class VolumeCompositor {
     const encoder = device.createCommandEncoder({ label: "intraspatial:volume-compositor" });
     const pass = encoder.beginRenderPass({
       label: "intraspatial:volume-compositor",
-      colorAttachments: [{ view: target.color.createView(), loadOp: "load", storeOp: "store" }],
+      colorAttachments: [
+        marched === target.color
+          ? { view: marched.createView(), loadOp: "load", storeOp: "store" }
+          : { view: marched.createView(), loadOp: "clear", clearValue: [0, 0, 0, 0], storeOp: "store" },
+      ],
     });
     pass.setPipeline(pipeline);
     views.forEach((view, i) => {
-      const scissor = clampRect(view.rect, target.color);
+      const [x, y, w, h] = view.rect;
+      const scissor = clampRect([x / scale[0], y / scale[1], w / scale[0], h / scale[1]], marched);
       if (!scissor) return;
       pass.setScissorRect(...scissor);
       pass.setBindGroup(
@@ -117,24 +139,27 @@ export class VolumeCompositor {
       pass.draw(3);
     });
     pass.end();
+    if (marched !== target.color) this.upsample(encoder, marched, target.color, uniforms);
     device.queue.submit([encoder.finish()]);
   }
 
   destroy(): void {
     this.uniforms?.destroy();
+    this.previewTexture?.destroy();
     this.empty.destroy();
   }
 
-  private pipeline(format: GPUTextureFormat): GPURenderPipeline {
-    let pipeline = this.pipelines.get(format);
+  private pipeline(format: GPUTextureFormat, entryPoint: "fragmentMain" | "upsampleMain" = "fragmentMain"): GPURenderPipeline {
+    const key = `${format}:${entryPoint}`;
+    let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       pipeline = this.device.createRenderPipeline({
-        label: `intraspatial:volume-compositor:${format}`,
+        label: `intraspatial:volume-compositor:${key}`,
         layout: "auto",
         vertex: { module: this.module, entryPoint: "vertexMain" },
         fragment: {
           module: this.module,
-          entryPoint: "fragmentMain",
+          entryPoint,
           // Premultiplied, laid over what is there.
           targets: [
             {
@@ -147,9 +172,50 @@ export class VolumeCompositor {
           ],
         },
       });
-      this.pipelines.set(format, pipeline);
+      this.pipelines.set(key, pipeline);
     }
     return pipeline;
+  }
+
+  /** The texture a preview is marched into, kept while the target's size and the resolution hold. */
+  private preview(color: GPUTexture, resolution: number): GPUTexture {
+    const width = Math.max(1, Math.ceil(color.width * resolution));
+    const height = Math.max(1, Math.ceil(color.height * resolution));
+    const held = this.previewTexture;
+    if (held && held.width === width && held.height === height) return held;
+    held?.destroy();
+    this.previewTexture = this.device.createTexture({
+      label: "intraspatial:volume-compositor:preview",
+      size: [width, height],
+      format: PREVIEW_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    return this.previewTexture;
+  }
+
+  /** Stretches the preview over the target, laid over what is there. Outside the views the preview
+   *  was cleared to nothing, so one draw over everything is enough. */
+  private upsample(encoder: GPUCommandEncoder, preview: GPUTexture, color: GPUTexture, uniforms: GPUBuffer): void {
+    const pipeline = this.pipeline(color.format, "upsampleMain");
+    const pass = encoder.beginRenderPass({
+      label: "intraspatial:volume-compositor:upsample",
+      colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        label: "intraspatial:volume-compositor:upsample",
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniforms, offset: 0, size: COMPOSITOR_UNIFORM_BYTES } },
+          { binding: 6, resource: preview.createView() },
+          { binding: 7, resource: this.sampler },
+        ],
+      }),
+    );
+    pass.draw(3);
+    pass.end();
   }
 
   private uniformBuffer(views: number): GPUBuffer {
@@ -184,6 +250,7 @@ function usableSources(sources: readonly DenseFieldSource[]): Usable[] {
 function packUniforms(
   out: Float32Array,
   view: CompositorView,
+  scale: readonly [number, number],
   sources: readonly Usable[],
   levels: readonly { level: CompositorLevel; source: number }[],
   options: CompositorOptions,
@@ -191,13 +258,14 @@ function packUniforms(
   out.set(invert4(view.viewProjectionMatrix), 0);
   out.set(view.rect, 16);
   out.set([options.maxSteps ?? 1024, options.shading ?? 1, sources.length, levels.length], 20);
+  out.set([scale[0], scale[1], 0, 0], 24);
   sources.forEach((s, i) => {
     out.set(
       [s.origin[0], s.origin[1], s.origin[2], s.voxel, Math.floor(s.dims[0]), Math.floor(s.dims[1]), Math.floor(s.dims[2]), 0],
-      24 + i * 8,
+      28 + i * 8,
     );
   });
-  const levelsAt = 24 + COMPOSITOR_MAX_SOURCES * 8;
+  const levelsAt = 28 + COMPOSITOR_MAX_SOURCES * 8;
   levels.forEach(({ level, source }, i) => {
     const [r, g, b, a = 255] = level.color;
     out.set([r / 255, g / 255, b / 255, a / 255, level.value, source, 0, 0], levelsAt + i * 8);

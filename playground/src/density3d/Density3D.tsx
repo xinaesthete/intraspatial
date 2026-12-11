@@ -354,7 +354,7 @@ export function Density3D() {
       return [{ field, ...fields.box, levels }];
     });
   }, [fields, look, shells, levelMode, relative, absolute]);
-  const { ref: deckRef, onAfterRender } = useVolumeCompositor(device, volumes);
+  const { ref: deckRef, onAfterRender, onInteractionStateChange } = useVolumeCompositor(device, volumes);
 
   const layers: Layer[] = [];
   if (fields && look === "opaque") {
@@ -577,6 +577,7 @@ export function Density3D() {
               deviceProps={GLOBAL_DEVICE_PROPS}
               ref={deckRef}
               onAfterRender={onAfterRender}
+              onInteractionStateChange={onInteractionStateChange}
             />
             <div className="view-status">
               {device ? "WebGPU" : status}
