@@ -57,7 +57,7 @@ for dense values. The same question applies to the 2D layer's transcript case.
 | `splatVolume` reads `AxisView`s | the change the 2D splat and `TcmRenderer` have had: x, y, z by offset and stride (`bindAxis`), finiteness checked on the bits |
 | `splatVolume` takes categories | a `u32` code per point and a code → slot table; up to 4 fields in one gather |
 | The layer | the page's hooks as a layer: registry lease → plan → `splatVolume` → `fieldMaxResident` → the iso march |
-| Several levels | nested surfaces need transparency: the [volume compositor](decisions/0025-volume-compositor.md); phase 1 built (several genes, nested levels, translucent). `IsoSurfaceLayer` stays for one opaque level. |
+| Several levels | built as the [volume compositor](decisions/0025-volume-compositor.md) (phases 1–3): up to 4 fields, nested translucent levels, picking and orbit pivot from the point under the pointer. Driven from `onAfterRender` by a playground hook (`useVolumeCompositor`), not yet a layer. `IsoSurfaceLayer` stays for one opaque level. |
 
 ## Related 3D work to pick up
 
@@ -65,8 +65,8 @@ Separate pieces of work, each needing its own note. Listed here because the 3D l
 
 | Work | Today | Where it meets this layer |
 |---|---|---|
-| 3D transparency | [ADR-0025](decisions/0025-volume-compositor.md): one front-to-back march after deck over all volumes, K-fragment buffer for translucent geometry; phase 1 (dense fields) built | several density levels at once; density mixed with imagery |
-| Volume renderer in deck, more channels | three.js only (`playground/src/datasource/volumeRenderer.ts`) | a volume source beside density in the same march |
+| 3D transparency | [ADR-0025](decisions/0025-volume-compositor.md) phases 1–3 built: one march after deck over fields and an image, ended by deck's opaque depth; point under the pointer for picking and pivot. Phase 4 (K-fragment buffer for translucent geometry) not started | several density levels at once; density mixed with imagery (`imagevolume.html`) |
+| Volume renderer in deck, more channels | in deck: ADR-0025 phase 3, a brick-atlas image (`BrickAtlas`, up to 4 channels, a colour and window each) streamed from OME-Zarr by the playground. One image per draw; the three.js renderer remains | the image and density fields share one march |
 | Scene editor in deck (revisit) | three.js playground (`multiImageScene.ts`; see [serial sections](serial-section-alignment-and-multi-viewport.md)) | placing volumes and serial sections in one 3D scene |
 
 ## Shared with the 2D layer
