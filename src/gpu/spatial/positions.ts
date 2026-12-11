@@ -213,9 +213,18 @@ function makeEntry(device: GPUDevice, key: string, source: PositionsSource): Ent
   if (isGpuPositions(source)) return { key, source, positions: { ...source }, users: 0, running: 0, released: false, forgotten: false };
   // One buffer per source. Columns go in column-major, so every form is at most cols·n floats.
   const { n, cols } = isArraySource(source) ? { n: source.n, cols: source.cols } : { n: columnsN(source), cols: source.z ? 3 : 2 };
+  // Over the limit, createBuffer gives an invalid buffer and every kernel reading it reads zeros, so
+  // refuse here. (Each axis's binding is checked against maxStorageBufferBindingSize by `bindAxis`.)
+  const size = Math.max(16, n * cols * 4);
+  if (size > device.limits.maxBufferSize) {
+    throw new Error(
+      `leasePositions: ${n} points × ${cols} need a ${size} byte buffer, over this device's maxBufferSize of ${device.limits.maxBufferSize}`,
+    );
+  }
+  checkLength(source, n);
   const owned = device.createBuffer({
     label: `positions:${key}`,
-    size: Math.max(16, n * cols * 4),
+    size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
   upload(device, owned, source, n);
@@ -230,17 +239,22 @@ function upload(device: GPUDevice, dst: GPUBuffer, source: PositionsSource, n: n
   if (isGpuPositions(source)) return;
   const write = (data: Float32Array, at: number) => device.queue.writeBuffer(dst, at * 4, data.buffer, data.byteOffset, data.byteLength);
   if (isArraySource(source)) {
-    if (source.array.length < n * source.cols) {
-      throw new Error(
-        `leasePositions: an n×${source.cols} array of ${n} points needs ${n * source.cols} values; it has ${source.array.length}`,
-      );
-    }
+    checkLength(source, n);
     write(f32(source.array, n * source.cols), 0);
     return;
   }
   write(f32(source.x, n), 0);
   write(f32(source.y, n), n);
   if (source.z) write(f32(source.z, n), 2 * n);
+}
+
+/** An array too short for its points throws: before any buffer is made for it, and again on each
+ *  upload (an array rewritten in place may have been swapped for a shorter one). */
+function checkLength(source: PositionsSource, n: number): void {
+  if (!isArraySource(source) || source.array.length >= n * source.cols) return;
+  throw new Error(
+    `leasePositions: an n×${source.cols} array of ${n} points needs ${n * source.cols} values; it has ${source.array.length}`,
+  );
 }
 
 /** The first `n` values as f32: a Float32Array's own memory, otherwise a converted copy. Converting

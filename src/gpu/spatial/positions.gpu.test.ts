@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { getDevice, readBackBytes, writeView } from "../device";
 import { type Extent, invalidatePositions, leasePositions } from "./positions";
 import { splatDensityResident } from "./splatDensity";
@@ -116,6 +116,26 @@ describe("positions registry", () => {
     invalidatePositions(device, { x, y });
     expect(await lease.extent2).toEqual({ min: [-40, 0], max: [2, 2] });
     lease.release();
+  });
+
+  it("refuses an upload over the device's maxBufferSize before allocating anything", async () => {
+    const device = await getDevice();
+    const n = Math.ceil(device.limits.maxBufferSize / 12) + 1;
+    const source = { array: new Float32Array(3), n, cols: 3 as const, order: "C" as const };
+    expect(() => leasePositions(device, source)).toThrow(/maxBufferSize/);
+    // Nothing was registered: the same request refuses again rather than finding a broken entry.
+    expect(() => leasePositions(device, source)).toThrow(/maxBufferSize/);
+  });
+
+  it("refuses an array too short for its points without making a buffer for it", async () => {
+    const device = await getDevice();
+    const create = vi.spyOn(device, "createBuffer");
+    try {
+      expect(() => leasePositions(device, { array: new Float32Array(5), n: 3, cols: 2, order: "C" })).toThrow(/needs 6 values; it has 5/);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it("treats columns grown in place as other points", async () => {
