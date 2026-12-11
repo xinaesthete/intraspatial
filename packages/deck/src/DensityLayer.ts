@@ -1,7 +1,8 @@
 // A kernel density estimate of a point cloud, drawn as filled, contoured shapes — on WebGPU, with
 // the field computed on the GPU deck draws with and never read back.
 //
-// The pipeline per view: positions (uploaded once per x/y change) and weights (uploaded alone per
+// The pipeline per view: positions (a lease from core's per-device registry, shared with every other
+// consumer of the same coordinates, its extent found on the GPU) and weights (uploaded alone per
 // weight change, or the host's own GPUBuffer bound as it is) → `splatDensityResident` (the
 // additive-blend KDE, accumulated in f32) into a storage buffer this layer owns → `fieldMaxResident`
 // (for relative levels) → one quad over the field's extent, whose fragment shader turns density
@@ -26,18 +27,28 @@ import { Buffer } from "@luma.gl/core";
 import { Model } from "@luma.gl/engine";
 import type { ShaderModule } from "@luma.gl/shadertools";
 import { fieldMaxResident } from "intraspatial/gpu/spatial/fieldMax";
+import { invalidatePositions, leasePositions, type PositionsLease, type PositionsSource } from "intraspatial/gpu/spatial/positions";
 import { splatDensityResident } from "intraspatial/gpu/spatial/splatDensity";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
-import { maxFiniteWeight, packPositions } from "./packPoints";
+import { hostCoords, sameLease } from "./leases";
+import { maxFiniteWeight } from "./packPoints";
 
 /** An RGB or RGBA colour, components 0–255 (deck's convention). */
 export type Color = readonly [number, number, number] | readonly [number, number, number, number];
 
 export type DensityLayerProps = {
-  /** Point x coordinates, in the layer's own units. */
+  /** Point x coordinates, in the layer's own units. Shorthand for `positions: { x, y }`. */
   x: ArrayLike<number>;
   /** Point y coordinates, same length as `x`. */
   y: ArrayLike<number>;
+  /** The points, in any form core's positions registry takes: columns, an n×2 (or n×3) array in
+   *  either order, or axes already on deck's device. Given, it is used in place of `x` and `y`.
+   *  Layers given the same arrays (or the same buffer views) share one upload and one extent.
+   *
+   *  The registry keys on identity, never contents: after rewriting coordinates in place, tell the
+   *  layer with `updateTriggers: { positions: <anything new> }`, or the old extent (and, for
+   *  arrays, the old upload) stays in use and the grid is silently wrong. */
+  positions?: PositionsSource | null;
   /** Per-point weight (default 1). A weight of 0 leaves a point out — how a filter or a category
    *  selects its points without the host copying them. A non-finite weight counts as 0, and a point
    *  with a non-finite coordinate is left out (checked on the GPU).
@@ -57,8 +68,8 @@ export type DensityLayerProps = {
   maxWeight?: number | null;
   /** Gaussian σ, in the same units as `x` and `y`. */
   bandwidth: number;
-  /** The points' bounds, when the host already knows them. Otherwise they are computed from x and y
-   *  (every point with finite coordinates, whatever its weight) when those change. */
+  /** The points' bounds, when the host already knows them. Otherwise they are computed on the GPU
+   *  (every point with finite x and y, whatever its weight) when the positions change. */
   bounds?: Bounds | null;
   /** `"relative"`: levels are fractions of the field's maximum. `"absolute"`: levels are densities
    *  (weight per unit area). */
@@ -100,6 +111,7 @@ const DEFAULT_RAMP: readonly Color[] = [
 const defaultProps: DefaultProps<DensityLayerProps> = {
   x: { type: "object", value: [], compare: false },
   y: { type: "object", value: [], compare: false },
+  positions: { type: "object", value: null, compare: false },
   weights: { type: "object", value: null, compare: false },
   device: { type: "object", value: null, compare: false },
   maxWeight: { type: "object", value: null },
@@ -307,8 +319,11 @@ fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
 type State = {
   model?: Model;
   device?: GPUDevice;
-  /** [x, y] per point. */
-  points?: GPUBuffer;
+  /** The points, from core's positions registry. */
+  lease?: PositionsLease;
+  /** Whether the points the lease holds came from the host (so are read there too) or only from the
+   *  GPU. A change of form is a change of points for what the layer sums on the host. */
+  hostMode?: boolean;
   pointCount: number;
   /** The weights this layer uploaded, one f32 per point; kept across weight changes and grown. */
   ownWeights?: GPUBuffer;
@@ -318,6 +333,9 @@ type State = {
    *  shown meanwhile. (No binding means every weight is 1 — which would draw every point, not the
    *  host's filter.) */
   weightsValid: boolean;
+  /** False after `positions` were rejected, until a later update leases some: as for weights, the
+   *  field of the points before is not shown meanwhile. */
+  positionsValid: boolean;
   dataBounds: Bounds | null;
   field?: GPUBuffer;
   fieldWrap?: Buffer;
@@ -334,6 +352,8 @@ type State = {
   /** Buffers replaced or released while a splat was in flight, freed once it has settled. A raw
    *  buffer is destroyed only while no splat holds it: never `destroy()` one the splat uses directly. */
   retired: GPUBuffer[];
+  /** Leases replaced or given up while a splat was in flight, released once it has settled. */
+  retiredLeases: PositionsLease[];
   /** deck has finalized the layer. A splat still in flight stops at its next await. */
   finalized: boolean;
   /** Bumped by every data or σ change: a plan made before it is no longer a cache of anything. */
@@ -346,7 +366,13 @@ type State = {
   /** Configured and initialised: GPU work may run. False after a configuration error, and the
    *  layer then draws nothing (having said why, once). */
   ready: boolean;
+  /** The layer instance deck currently holds this state on. deck makes a new instance for every
+   *  prop change and moves the state to it, so an async callback that began on an older instance
+   *  must refresh through this one, with the current props. */
+  current?: DensityLayer;
 };
+
+const sameBounds = (a: Bounds | null, b: Bounds | null) => a === b || (a !== null && b !== null && a.every((v, i) => v === b[i]));
 
 const toUnit = (c: Color): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, (c[3] ?? 255) / 255];
 
@@ -371,6 +397,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       busy: false,
       again: false,
       retired: [],
+      retiredLeases: [],
       finalized: false,
       version: 0,
       shownVersion: -1,
@@ -378,6 +405,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       ready: false,
       maxWeight: 1,
       weightsValid: true,
+      positionsValid: true,
     };
     this.state = s;
     const device = this.context.device;
@@ -419,17 +447,31 @@ export class DensityLayer extends Layer<DensityLayerProps> {
 
   override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const s = this.state;
+    s.current = this;
     if (!s.ready) return;
-    const positionsChanged = props.x !== oldProps.x || props.y !== oldProps.y || props.bounds !== oldProps.bounds;
+    // First: a rejected input below returns early, and a later update would not see this change.
+    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     const triggers = changeFlags.updateTriggersChanged;
+    const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
+    const positionsChanged =
+      props.positions !== oldProps.positions ||
+      props.x !== oldProps.x ||
+      props.y !== oldProps.y ||
+      props.bounds !== oldProps.bounds ||
+      rewritten;
     const weightsChanged =
       props.weights !== oldProps.weights ||
       props.maxWeight !== oldProps.maxWeight ||
       props.device !== oldProps.device ||
       Boolean(triggers && (triggers.all || triggers.weights));
-    if (positionsChanged) this.uploadPositions();
+    let pointsChanged = false;
+    if (positionsChanged) {
+      const leased = this.leasePoints(rewritten, props.bounds !== oldProps.bounds);
+      if (leased === null) return;
+      pointsChanged = leased;
+    }
     // After the positions: the point count sizes the weights.
-    if (positionsChanged || weightsChanged) {
+    if (pointsChanged || weightsChanged) {
       if (!this.uploadWeights()) return;
       s.version++;
     }
@@ -440,7 +482,6 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     ) {
       s.version++;
     }
-    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     // Cheap when the field on screen still serves: `planServes` decides.
     this.refresh();
   }
@@ -455,20 +496,89 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     s.ramp?.destroy(); // only the draw reads it
     // A splat in flight still holds these (its submits follow awaits): retire them, and `refresh`
     // frees them when it settles. Destroying them here fails those submits.
-    for (const b of [s.field, s.max, s.points, s.ownWeights]) if (b) s.retired.push(b);
-    if (!s.busy) for (const b of s.retired.splice(0)) b.destroy();
+    for (const b of [s.field, s.max, s.ownWeights]) if (b) s.retired.push(b);
+    if (s.lease) s.retiredLeases.push(s.lease);
+    s.lease = undefined;
+    if (!s.busy) this.freeRetired();
     s.model?.destroy();
     super.finalizeState(context);
   }
 
-  private uploadPositions(): void {
+  /** What the host gave as positions. */
+  private positionsSource(): PositionsSource {
+    const { positions, x, y } = this.props;
+    return positions ?? { x, y };
+  }
+
+  /** Lease the current positions and start finding their bounds, unless the host gave them. Whether
+   *  the points changed: a new object describing the same points (an inline `positions` literal)
+   *  is the same lease, and changes nothing. Null (having said why) when the registry refuses it. */
+  private leasePoints(rewritten: boolean, boundsChanged: boolean): boolean | null {
     const s = this.state;
-    const { x, y, bounds } = this.props;
-    const { xy, n, bounds: dataBounds } = packPositions(x, y);
-    s.points = this.grow(s.points, xy.byteLength, "points");
-    s.device!.queue.writeBuffer(s.points, 0, xy.buffer, xy.byteOffset, xy.byteLength);
-    s.pointCount = n;
-    s.dataBounds = bounds ?? dataBounds;
+    const source = this.positionsSource();
+    let lease: PositionsLease;
+    try {
+      if (rewritten) invalidatePositions(s.device!, source);
+      lease = leasePositions(s.device!, source);
+    } catch (e) {
+      s.positionsValid = false;
+      s.shown = null;
+      this.fail(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+    // Recovering from rejected positions: updates meanwhile (weights) returned before they were
+    // applied, so the points count as changed and everything after them is redone.
+    const recovering = !s.positionsValid;
+    s.positionsValid = true;
+    const hostMode = Boolean(hostCoords(source));
+    const modeChanged = s.lease !== undefined && s.hostMode !== hostMode;
+    s.hostMode = hostMode;
+    const sameEntry = sameLease(s.lease, lease);
+    if (sameEntry && !rewritten) {
+      // The same points: keep the lease already held, which a pending extent may be waiting on.
+      lease.release();
+      lease = s.lease!;
+    } else if (s.lease) {
+      // Released after leasing, so an upload the two share stays alive.
+      if (s.busy) s.retiredLeases.push(s.lease);
+      else s.lease.release();
+    }
+    s.lease = lease;
+    s.pointCount = lease.n;
+    const changed = !sameEntry || rewritten || boundsChanged || recovering || modeChanged;
+    const { bounds } = this.props;
+    if (bounds) {
+      s.dataBounds = bounds;
+      return changed;
+    }
+    if (!changed) return false;
+    // Other points: their bounds are unknown until the GPU says. The same points rewritten: keep
+    // planning with the last bounds until the new ones arrive.
+    if (!sameEntry) s.dataBounds = null;
+    lease.extent2
+      .then((e) => {
+        const layer = s.current ?? this;
+        if (s.finalized || s.lease !== lease || layer.props.bounds) return;
+        const next: Bounds | null = e ? [e.min[0]!, e.min[1]!, e.max[0]!, e.max[1]!] : null;
+        if (sameBounds(next, s.dataBounds)) return;
+        s.dataBounds = next;
+        s.version++;
+        layer.refresh();
+        layer.setNeedsRedraw();
+      })
+      .catch((e: unknown) => {
+        // A lease this layer has let go of may reject (its value was released): not this layer's error.
+        if (s.finalized || s.lease !== lease) return;
+        this.raiseError(e instanceof Error ? e : new Error(String(e)), "DensityLayer bounds");
+      });
+    return changed;
+  }
+
+  /** Free what a settled splat no longer holds. */
+  private freeRetired(): void {
+    const s = this.state;
+    for (const b of s.retired.splice(0)) b.destroy();
+    for (const l of s.retiredLeases.splice(0)) l.release();
   }
 
   /** Point the splat at this layer's weights. False (having said why) when they cannot be used. */
@@ -509,8 +619,9 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     s.ownWeights = this.grow(s.ownWeights, bytes, "weights");
     if (n > 0) s.device!.queue.writeBuffer(s.ownWeights, 0, f32.buffer, f32.byteOffset, n * 4);
     s.weights = s.ownWeights;
-    // Only the fallback splat needs the maximum: no scan where blending does the work.
-    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, this.props.x, this.props.y) || 1);
+    // Only the fallback splat needs the maximum: no scan where blending does the work. Positions on
+    // the host let it skip the weights of unplaced points; axes only on the GPU cannot be read here.
+    s.maxWeight = maxWeight ?? (blendable ? 1 : maxFiniteWeight(f32, n, hostCoords(this.positionsSource())) || 1);
     return true;
   }
 
@@ -585,7 +696,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       s.again = true;
       return;
     }
-    const input = s.weightsValid ? this.planInput() : null;
+    const input = s.weightsValid && s.positionsValid ? this.planInput() : null;
     if (!input) {
       s.shown = null;
       return;
@@ -601,11 +712,11 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       .catch((e: unknown) => this.raiseError(e instanceof Error ? e : new Error(String(e)), "DensityLayer splat"))
       .finally(() => {
         s.busy = false;
-        for (const b of s.retired.splice(0)) b.destroy();
+        this.freeRetired();
         if (s.finalized) return;
         if (s.again) {
           s.again = false;
-          this.refresh();
+          (s.current ?? this).refresh();
         }
       });
   }
@@ -632,13 +743,12 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       s.model?.setBindings({ field: s.fieldWrap });
       s.shown = null; // the new buffer holds nothing yet
     }
-    await splatDensityResident(s.points!, s.pointCount, s.field, {
+    await splatDensityResident(s.lease!, s.pointCount, s.field, {
       width: plan.width,
       height: plan.height,
       sigma: splatSigma(this.props.bandwidth, plan.cell),
       radiusSigma: RADIUS_SIGMA,
       bbox: plan.bbox,
-      stride: 2,
       weights: s.weights,
       device: s.device,
       maxWeight: s.maxWeight,
@@ -646,8 +756,8 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     // Finalized during an await: submit nothing more. What the kernels hold is retired, not destroyed.
     if (s.finalized) return;
     await fieldMaxResident(s.field, cells, s.max!, s.device);
-    // Finalized, or the weights were rejected meanwhile: this field is not one to show.
-    if (s.finalized || !s.weightsValid) return;
+    // Finalized, or the weights or positions were rejected meanwhile: this field is not one to show.
+    if (s.finalized || !s.weightsValid || !s.positionsValid) return;
     // Both submitted; queue order puts them before any draw recorded from here on.
     s.shown = plan;
     s.shownVersion = version;

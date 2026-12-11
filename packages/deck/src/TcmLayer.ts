@@ -7,7 +7,8 @@
 // coordinates and costs two weight arrays. See `intraspatial/gpu/spatial/tcmRender` for the
 // statistic and its two-pass render.
 //
-// The pipeline per view: points and both weightings (uploaded once per data change) → the plan for
+// The pipeline per view: points (a lease from core's per-device positions registry, shared with any
+// other layer over the same coordinates) and both weightings (uploaded once per change) → the plan for
 // the Γ grid (`fieldPlan`, with σ as the bandwidth) and the mark grid behind it (`tcmPlan`) → one
 // `TcmRenderer.renderResident`, which renders ρ̂_B and Γ and copies Γ and max |Γ| into buffers this
 // layer owns → one quad over the grid, whose fragment shader maps Γ through a diverging ramp and
@@ -32,18 +33,29 @@ import { color, type DefaultProps, Layer, type LayerProps, project32, type Updat
 import { Buffer } from "@luma.gl/core";
 import { Model } from "@luma.gl/engine";
 import type { ShaderModule } from "@luma.gl/shadertools";
+import { invalidatePositions, leasePositions, type PositionsLease, type PositionsSource } from "intraspatial/gpu/spatial/positions";
 import { TcmRenderer, tcmRowFloats } from "intraspatial/gpu/spatial/tcmRender";
 import { type KernelSpec, TOPHAT } from "intraspatial/spatial/kernels";
 import type { Color } from "./DensityLayer";
 import { type Bounds, type FieldPlan, type PlanInput, planField, planServes } from "./fieldPlan";
 import { fitSide, planMarks } from "./tcmPlan";
-import { densityOver, packTcmPoints } from "./tcmPoints";
+import { hostCoords, sameLease } from "./leases";
+import { densityOver, packTcmWeights } from "./tcmPoints";
 
 export type TcmLayerProps = {
   /** Point x coordinates, in the layer's own units. */
   x: ArrayLike<number>;
   /** Point y coordinates, same length as `x`. */
   y: ArrayLike<number>;
+  /** The points, in any form core's positions registry takes (see `DensityLayer`'s `positions`);
+   *  given, it is used in place of `x` and `y`. After rewriting them in place, set
+   *  `updateTriggers: { positions: <anything new> }`.
+   *
+   *  Positions on the host (columns or an array) are also read there, to leave points with a
+   *  non-finite coordinate out of ρ_B's total and to fit the grid to the A cells. Axes only on the GPU
+   *  are not: such points still count in ρ_B's total (the render leaves them out), and the grid is
+   *  fitted to every point, from the registry's extent. */
+  positions?: PositionsSource | null;
   /** Type A's weight per point: 1 for a cell of type A, 0 otherwise (default: every point). Γ is
    *  about where these cells sit. A non-finite or negative weight counts as 0, and a point with a
    *  non-finite coordinate is left out of both types. */
@@ -99,6 +111,7 @@ const DEFAULT_RAMP: readonly Color[] = [
 const defaultProps: DefaultProps<TcmLayerProps> = {
   x: { type: "object", value: [], compare: false },
   y: { type: "object", value: [], compare: false },
+  positions: { type: "object", value: null, compare: false },
   weightsA: { type: "object", value: null, compare: false },
   weightsB: { type: "object", value: null, compare: false },
   radius: { type: "number", value: 1, min: 0 },
@@ -119,8 +132,10 @@ const defaultProps: DefaultProps<TcmLayerProps> = {
   markCellsPerRadius: { type: "number", value: 8, min: 1 },
 };
 
-/** Props that change the uploaded points. */
-const DATA_PROPS = ["x", "y", "weightsA", "weightsB"] as const;
+/** Props that change where the points are. */
+const POSITION_PROPS = ["x", "y", "positions"] as const;
+/** Props that change the weightings. */
+const WEIGHT_PROPS = ["weightsA", "weightsB"] as const;
 /** Props that change Γ or the grids it is rendered on: every prop `planInput` and `refresh` read. */
 const FIELD_PROPS = ["radius", "sigma", "alpha", "kernel", "region", "cellsPerSigma", "pixelsPerCell", "markCellsPerRadius"] as const;
 
@@ -294,8 +309,14 @@ type State = {
   model?: Model;
   device?: GPUDevice;
   renderer?: TcmRenderer;
-  /** [x, y] per point, shared by both weightings. */
-  xy?: GPUBuffer;
+  /** The points, from core's positions registry, shared by both weightings. */
+  lease?: PositionsLease;
+  /** Whether the points the lease holds came from the host (so are read there too) or only from the
+   *  GPU. A change of form is a change of points for what the layer sums on the host. */
+  hostMode?: boolean;
+  /** False after `positions` were rejected, until a later update leases some: nothing is shown
+   *  meanwhile (see `DensityLayer`'s). */
+  positionsValid: boolean;
   wA?: GPUBuffer;
   wB?: GPUBuffer;
   pointCount: number;
@@ -319,6 +340,9 @@ type State = {
   /** Configured and initialised: GPU work may run. False after a configuration error. */
   ready: boolean;
   finalized: boolean;
+  /** The layer instance deck currently holds this state on (see `DensityLayer`'s): an extent that
+   *  arrives after a prop change refreshes through it, with the current props. */
+  current?: TcmLayer;
 };
 
 const toUnit = (c: Color): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, (c[3] ?? 255) / 255];
@@ -346,6 +370,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
       shownVersion: -1,
       ready: false,
       finalized: false,
+      positionsValid: true,
     };
     this.state = s;
     const device = this.context.device;
@@ -394,15 +419,25 @@ export class TcmLayer extends Layer<TcmLayerProps> {
     return Boolean(changeFlags.somethingChanged);
   }
 
-  override updateState({ props, oldProps }: UpdateParameters<this>): void {
+  override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const s = this.state;
+    s.current = this;
     if (!s.ready) return;
-    if (differs(DATA_PROPS, props, oldProps)) {
-      this.uploadPoints();
+    // First: a rejected input below returns early, and a later update would not see this change.
+    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
+    const triggers = changeFlags.updateTriggersChanged;
+    const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
+    let pointsChanged = false;
+    if (differs(POSITION_PROPS, props, oldProps) || rewritten) {
+      const leased = this.leasePoints(rewritten);
+      if (leased === null) return;
+      pointsChanged = leased;
+    }
+    if (pointsChanged || differs(WEIGHT_PROPS, props, oldProps)) {
+      this.uploadWeights();
       s.version++;
     }
     if (differs(FIELD_PROPS, props, oldProps)) s.version++;
-    if (props.colorRange !== oldProps.colorRange || !s.ramp) this.uploadRamp();
     this.refresh();
   }
 
@@ -414,23 +449,95 @@ export class TcmLayer extends Layer<TcmLayerProps> {
     s.fieldWrap?.destroy();
     s.maxWrap?.destroy();
     s.rampWrap?.destroy();
-    for (const b of [s.field, s.max, s.ramp, s.xy, s.wA, s.wB]) b?.destroy();
+    for (const b of [s.field, s.max, s.ramp, s.wA, s.wB]) b?.destroy();
+    s.lease?.release();
+    s.lease = undefined;
     s.renderer?.destroy();
     s.model?.destroy();
     super.finalizeState(context);
   }
 
-  private uploadPoints(): void {
+  private positionsSource(): PositionsSource {
+    const { positions, x, y } = this.props;
+    return positions ?? { x, y };
+  }
+
+  /** Lease the current positions. Whether the points changed (a new object describing the same
+   *  points is the same lease); null, having said why, when the registry refuses the source.
+   *  Renders are synchronous, so the old lease can go at once. */
+  private leasePoints(rewritten: boolean): boolean | null {
     const s = this.state;
-    const { x, y, weightsA, weightsB } = this.props;
-    const p = packTcmPoints(x, y, weightsA, weightsB);
-    s.xy = this.write(s.xy, "xy", p.xy);
+    const source = this.positionsSource();
+    let lease: PositionsLease;
+    try {
+      if (rewritten) invalidatePositions(s.device!, source);
+      lease = leasePositions(s.device!, source);
+    } catch (e) {
+      s.positionsValid = false;
+      s.shown = null;
+      this.fail(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+    // Recovering from rejected positions: weights changed meanwhile were never applied. A change of
+    // form (host ↔ GPU only) changes what is summed on the host, and where the bounds come from.
+    const recovering = !s.positionsValid;
+    s.positionsValid = true;
+    const hostMode = Boolean(hostCoords(source));
+    const modeChanged = s.lease !== undefined && s.hostMode !== hostMode;
+    s.hostMode = hostMode;
+    const changed = rewritten || recovering || modeChanged || !sameLease(s.lease, lease);
+    if (!changed) {
+      // The same points: keep the lease already held, which a pending extent may be waiting on.
+      lease.release();
+      lease = s.lease!;
+    } else {
+      s.lease?.release();
+    }
+    s.lease = lease;
+    s.pointCount = lease.n;
+    if (changed && !hostCoords(source)) {
+      // Other points: no bounds until the GPU says. The same points rewritten: keep the last.
+      if (!rewritten) s.boundsA = s.boundsAll = null;
+      this.awaitExtent(lease);
+    }
+    return changed;
+  }
+
+  /** Bounds for points only on the GPU: the registry's extent, for both the A cells and ρ_B's
+   *  default region, once it arrives. */
+  private awaitExtent(lease: PositionsLease): void {
+    const s = this.state;
+    lease.extent2
+      .then((e) => {
+        if (s.finalized || s.lease !== lease) return;
+        const b: Bounds | null = e ? [e.min[0]!, e.min[1]!, e.max[0]!, e.max[1]!] : null;
+        s.boundsA = b;
+        s.boundsAll = b;
+        s.version++;
+        const layer = s.current ?? this;
+        layer.refresh();
+        layer.setNeedsRedraw();
+      })
+      .catch((e: unknown) => {
+        // A lease this layer has let go of may reject (its value was released): not this layer's error.
+        if (s.finalized || s.lease !== lease) return;
+        this.raiseError(e instanceof Error ? e : new Error(String(e)), "TcmLayer bounds");
+      });
+  }
+
+  private uploadWeights(): void {
+    const s = this.state;
+    const { weightsA, weightsB } = this.props;
+    const coords = hostCoords(this.positionsSource());
+    const p = packTcmWeights(s.pointCount, weightsA, weightsB, coords);
     s.wA = this.write(s.wA, "weightsA", p.wA);
     s.wB = this.write(s.wB, "weightsB", p.wB);
-    s.pointCount = p.n;
-    s.boundsA = p.boundsA;
-    s.boundsAll = p.boundsAll;
     s.totalB = p.totalB;
+    // Without host coordinates the bounds come from the registry's extent (`awaitExtent`).
+    if (coords) {
+      s.boundsA = p.boundsA;
+      s.boundsAll = p.boundsAll;
+    }
   }
 
   /** Write `data` into `buf`, replacing it if too small. The old one can be destroyed at once: every
@@ -503,7 +610,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
   private refresh(): void {
     const s = this.state;
     if (!s.ready || s.finalized) return;
-    const input = this.planInput();
+    const input = s.positionsValid ? this.planInput() : null;
     if (!input) {
       s.shown = null;
       return;
@@ -530,8 +637,8 @@ export class TcmLayer extends Layer<TcmLayerProps> {
     }
     try {
       this.ensureField(tcmRowFloats(plan.width) * plan.height * 4);
-      const a = { points: s.xy!, weights: s.wA!, count: s.pointCount };
-      const b = { points: s.xy!, weights: s.wB!, count: s.pointCount };
+      const a = { points: s.lease!, weights: s.wA!, count: s.pointCount };
+      const b = { points: s.lease!, weights: s.wB!, count: s.pointCount };
       s.renderer!.renderResident(
         { a, b, rhoB: densityOver(s.totalB, this.props.region ?? s.boundsAll) },
         {

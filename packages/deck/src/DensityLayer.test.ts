@@ -18,7 +18,9 @@ const gpu = vi.hoisted(() => {
   /** Kernel calls parked at their internal await, released by the test. */
   const parked: { kernel: string; release: () => void }[] = [];
   const park = (kernel: string) => new Promise<void>((release) => parked.push({ kernel, release }));
-  return { errors, use, parked, park };
+  /** σ of each splat started, in order. */
+  const sigmas: number[] = [];
+  return { errors, use, parked, park, sigmas };
 });
 
 vi.mock("@luma.gl/engine", () => ({
@@ -31,10 +33,47 @@ vi.mock("@luma.gl/engine", () => ({
 }));
 
 vi.mock("intraspatial/gpu/spatial/splatDensity", () => ({
-  async splatDensityResident(points: FakeBuffer, _n: number, dst: FakeBuffer) {
+  async splatDensityResident(points: { x: { buffer: FakeBuffer } }, _n: number, dst: FakeBuffer, opts: { sigma: number }) {
+    gpu.sigmas.push(opts.sigma);
     await gpu.park("splat"); // the real one awaits its per-device state before encoding
-    gpu.use(points, "submit");
+    gpu.use(points.x.buffer, "submit");
     gpu.use(dst, "submit");
+  },
+}));
+
+// The registry: leases of the same x array share one fake buffer, destroyed when the last is
+// released. Its extent resolves when the test says, as the GPU reduction would.
+const shared = vi.hoisted(() => new Map<object, { buffer: { destroy(): void }; users: number }>());
+vi.mock("intraspatial/gpu/spatial/positions", () => ({
+  invalidatePositions() {},
+  leasePositions(device: { createBuffer(p: { size: number; label: string }): FakeBuffer }, source: { x: ArrayLike<number> }) {
+    if ("bad" in source) throw new Error("leasePositions: bad positions");
+    let entry = shared.get(source.x);
+    if (!entry) {
+      entry = { buffer: device.createBuffer({ size: source.x.length * 8, label: "positions" }), users: 0 };
+      shared.set(source.x, entry);
+    }
+    entry.users++;
+    const { buffer } = entry;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (--entry.users === 0) {
+        shared.delete(source.x);
+        buffer.destroy();
+      }
+    };
+    return {
+      x: { buffer, offset: 0, stride: 1 },
+      y: { buffer, offset: source.x.length, stride: 1 },
+      n: source.x.length,
+      // Lazy, as the registry's is: only a layer without host bounds asks.
+      get extent2() {
+        return gpu.park("extent").then(() => ({ min: [0, 0], max: [0.9, 0.9] }));
+      },
+      release,
+    };
   },
 }));
 
@@ -72,14 +111,17 @@ beforeEach(() => {
   vi.stubGlobal("GPUBufferUsage", { STORAGE: 0x80, COPY_DST: 0x8, COPY_SRC: 0x4, UNIFORM: 0x40 });
   gpu.errors.length = 0;
   gpu.parked.length = 0;
+  gpu.sigmas.length = 0;
+  shared.clear();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A layer as deck's LayerManager would have it after its first update: a splat in flight. */
-function mountLayer() {
+/** A layer as deck's LayerManager would have it after its first update: a splat in flight. The
+ *  host gives the bounds, so the splat need not wait for the registry's extent. */
+function mountLayer(props: object = { bounds: [0, 0, 0.9, 0.9] }) {
   const handle = new FakeGPUDevice();
   const layerErrors: Error[] = [];
   const context = {
@@ -100,6 +142,7 @@ function mountLayer() {
     x: Float32Array.from({ length: n }, (_, i) => (i % 10) / 10),
     y: Float32Array.from({ length: n }, (_, i) => Math.floor(i / 10) / 10),
     bandwidth: 0.05,
+    ...props,
   });
   const internalState = { needsRedraw: false, uniformTransitions: { clear() {} }, finalize() {} };
   Object.assign(layer, { context, internalState });
@@ -163,8 +206,79 @@ describe("DensityLayer teardown", () => {
   it("labels every buffer with the layer id, so a device error names its layer", async () => {
     const { handle } = mountLayer();
     expect(handle.buffers.map((b) => b.label ?? "").sort()).toEqual(
-      ["density-7:field", "density-7:max", "density-7:points", "density-7:ramp"].sort(),
+      ["density-7:field", "density-7:max", "density-7:ramp", "positions"].sort(),
     );
+  });
+});
+
+/** deck's prop update: a new layer instance that takes over the state. */
+function replace(m: ReturnType<typeof mountLayer>, props: object) {
+  const oldProps = m.layer.props;
+  const next = new DensityLayer({ ...oldProps, ...props });
+  Object.assign(next, {
+    context: m.context,
+    internalState: (m.layer as unknown as { internalState: unknown }).internalState,
+    state: m.layer.state,
+  });
+  next.updateState({ props: next.props, oldProps, context: m.context, changeFlags: { somethingChanged: true } } as never);
+  m.layer = next;
+}
+
+describe("DensityLayer positions", () => {
+  it("without host bounds, splats once the registry's extent arrives", async () => {
+    const { layer } = mountLayer({});
+    expect(layer.state.busy).toBe(false); // nothing to plan without bounds
+    await release("extent");
+    expect(layer.state.dataBounds).toEqual([0, 0, 0.9, 0.9]);
+    expect(layer.state.busy).toBe(true);
+    await release("splat");
+    await release("fieldMax");
+    expect(layer.state.shown).not.toBeNull();
+  });
+
+  it("a new object describing the same points changes nothing", async () => {
+    const m = mountLayer({});
+    await release("extent");
+    await release("splat");
+    await release("fieldMax");
+    const version = m.layer.state.version;
+    const oldProps = m.layer.props;
+    const next = new DensityLayer({ ...oldProps, positions: { x: oldProps.x, y: oldProps.y } });
+    Object.assign(m.layer, { props: next.props });
+    m.layer.updateState({ props: m.layer.props, oldProps, context: m.context, changeFlags: { somethingChanged: true } } as never);
+    await flush();
+    expect(m.layer.state.version).toBe(version);
+    expect(gpu.parked).toEqual([]); // no extent asked for, no splat started
+  });
+
+  it("a new object for the same points before the extent arrives still gets the extent", async () => {
+    const m = mountLayer({});
+    replace(m, { positions: { x: m.layer.props.x, y: m.layer.props.y } });
+    await release("extent");
+    expect(m.layer.state.dataBounds).toEqual([0, 0, 0.9, 0.9]);
+    expect(m.layer.state.busy).toBe(true);
+  });
+
+  it("an extent that arrives after a prop change splats with the new props", async () => {
+    const m = mountLayer({});
+    replace(m, { bandwidth: 0.2 }); // a new instance; the extent's callback began on the old one
+    await release("extent");
+    expect(gpu.sigmas).toHaveLength(1);
+    expect(gpu.sigmas[0]).toBeGreaterThan(0.05);
+  });
+
+  it("releases a replaced lease only once the splat holding it has settled", async () => {
+    const m = mountLayer();
+    const first = m.layer.state.lease!.x.buffer as unknown as FakeBuffer;
+    const oldProps = m.layer.props;
+    const next = new DensityLayer({ ...oldProps, x: Float32Array.from(oldProps.x), y: Float32Array.from(oldProps.y) });
+    Object.assign(m.layer, { props: next.props });
+    m.layer.updateState({ props: m.layer.props, oldProps, context: m.context, changeFlags: { somethingChanged: true } } as never);
+    expect(first.destroyed).toBe(false); // the splat in flight still reads it
+    await release("splat");
+    await release("fieldMax");
+    expect(first.destroyed).toBe(true);
+    expect(gpu.errors).toEqual([]);
   });
 });
 
@@ -201,6 +315,47 @@ describe("DensityLayer rejected weights", () => {
     expect(m.layer.state.shown).toBeNull();
 
     update(m, { weights: new FakeGPUBuffer(400) });
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).not.toBeNull();
+  });
+
+  it("a colour change in the same update as rejected positions is not lost", () => {
+    const m = mountLayer();
+    const write = vi.spyOn(m.handle.queue, "writeBuffer");
+    update(m, {
+      positions: { bad: true, x: m.layer.props.x, y: m.layer.props.y },
+      colorRange: [
+        [0, 0, 0],
+        [9, 9, 9],
+      ],
+    });
+    expect(write.mock.calls.some(([b]) => b.label === m.layer.state.ramp?.label)).toBe(true);
+  });
+
+  it("weights given while positions were rejected apply when the same points come back", () => {
+    const m = mountLayer({ bounds: [0, 0, 0.9, 0.9], weights: new Float32Array(100).fill(1) });
+    const { x, y } = m.layer.props;
+    const w1 = new Float32Array(100).fill(1);
+    w1[7] = 5;
+    update(m, { positions: { bad: true, x, y }, weights: w1 });
+    update(m, { positions: { x, y } }); // the same points as before the rejection; weights unchanged since
+    expect(m.layer.state.maxWeight).toBe(5);
+  });
+
+  it("shows nothing after positions are rejected, even from a splat in flight, until valid ones arrive", async () => {
+    const m = mountLayer(); // a splat in flight
+    const good = m.layer.props.x;
+    update(m, { positions: { bad: true, x: good, y: good } });
+    expect(m.layerErrors.map((e) => e.message).join()).toMatch(/bad positions/);
+    expect(m.layer.state.shown).toBeNull();
+    await release("splat");
+    await release("fieldMax");
+    expect(m.layer.state.shown).toBeNull(); // the in-flight splat did not publish
+    viewChange(m);
+    await flush();
+    expect(gpu.parked).toEqual([]);
+    update(m, { positions: { x: good, y: m.layer.props.y } });
     await release("splat");
     await release("fieldMax");
     expect(m.layer.state.shown).not.toBeNull();

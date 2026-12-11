@@ -11,6 +11,7 @@ import { TcmRenderer, tcmRowFloats } from "../../../src/gpu/spatial/tcmRender";
 import { QUARTIC } from "../../../src/spatial/kernels";
 
 vi.mock("intraspatial/gpu/spatial/tcmRender", () => import("../../../src/gpu/spatial/tcmRender"));
+vi.mock("intraspatial/gpu/spatial/positions", () => import("../../../src/gpu/spatial/positions"));
 vi.mock("intraspatial/spatial/kernels", () => import("../../../src/spatial/kernels"));
 vi.mock("@luma.gl/engine", () => ({
   Model: class {

@@ -84,6 +84,26 @@ rows weighted 1; medians):
 A `GPUBuffer` of weights removes the middle column too. The splat still visits every point, but a
 weight-0 point now costs only its vertex, not its footprint.
 
+### Positions
+
+`x`/`y` are shorthand for `positions: { x, y }`. `positions` takes any form core's positions
+registry (`intraspatial/gpu/spatial/positions`) does, read in place with no repacking:
+
+| Form | Example |
+|---|---|
+| Columns | `{ x, y }` (MDV) |
+| An n×2 or n×3 array | `{ array: obsm, n, cols: 2, order: "C" }` (AnnData `obsm['spatial']`; `"F"` for column-major) |
+| Axes already on deck's device | `{ x: { buffer, offset: 0, stride: 2 }, y: { buffer, offset: 1, stride: 2 }, n }` |
+
+Layers given the same arrays (or the same buffer views) share one upload, and the bounds are found
+once, on the GPU, unless `bounds` is given. The registry keys on identity, not contents: after
+rewriting coordinates in place, set `updateTriggers: { positions: <anything new> }`, or the old
+upload and bounds stay in use and the grid is silently wrong. Coordinates are f32; convert f64 in
+the loader.
+
+`TcmLayer` takes the same `positions`, and shares the upload with a `DensityLayer` over the same
+points.
+
 ### Cost
 
 The grid is reused while the view pans within a margin and re-made about every half-octave of zoom.

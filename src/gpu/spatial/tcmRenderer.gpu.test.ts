@@ -54,6 +54,53 @@ function peak(a: Float32Array): number {
 }
 
 describe("TcmRenderer", () => {
+  it("reads points by axis view the same as packed, leaving a point with a non-finite coordinate out", async () => {
+    const device = await getDevice();
+    const r = new TcmRenderer(device, "test:axes");
+    const c = cloud(300, 0x77);
+    const n = c.xs.length + 1;
+    // Column-major [x… | y…], with one extra point at (NaN, 5) and weight 1 in both types.
+    const cols = new Float32Array(2 * n);
+    const packed = new Float32Array(2 * n);
+    for (let i = 0; i < c.xs.length; i++) {
+      cols[i] = c.xs[i]!;
+      cols[n + i] = c.ys[i]!;
+      packed.set([c.xs[i]!, c.ys[i]!], 2 * i);
+    }
+    cols[n - 1] = Number.NaN;
+    cols[2 * n - 1] = 5;
+    const w = (last: number) => Float32Array.from({ length: n }, (_, i) => (i < n - 1 ? (i % 2 === 0 ? 1 : 0) : last));
+    const wB = (last: number) => Float32Array.from({ length: n }, (_, i) => (i < n - 1 ? (i % 3 === 0 ? 1 : 0) : last));
+    const buf = storage(device, cols, "test:cols");
+    const axes = { x: { buffer: buf, offset: 0, stride: 1 }, y: { buffer: buf, offset: n, stride: 1 } };
+    const grid = { bbox: BBOX, width: P.width, height: P.height };
+    const rhoB = 100 / 400;
+    const viaAxes = await r.read(
+      r.renderResident(
+        {
+          a: { points: axes, weights: storage(device, w(1), "test:wA1"), count: n },
+          b: { points: axes, weights: storage(device, wB(1), "test:wB1"), count: n },
+          rhoB,
+        },
+        { ...P, grid },
+      ),
+    );
+    // The reference: packed, with the unplaced point given weight 0 instead.
+    const pts = storage(device, packed, "test:packed");
+    const ref = await r.read(
+      r.renderResident(
+        {
+          a: { points: pts, weights: storage(device, w(0), "test:wA0"), count: n },
+          b: { points: pts, weights: storage(device, wB(0), "test:wB0"), count: n },
+          rhoB,
+        },
+        { ...P, grid },
+      ),
+    );
+    expect(peak(ref)).toBeGreaterThan(0);
+    expect(viaAxes).toEqual(ref);
+  });
+
   it("keeps its own outputs: two renderers' fields coexist", async () => {
     const device = await getDevice();
     const r1 = new TcmRenderer(device, "test:r1");

@@ -11,6 +11,7 @@ import { compileShader, getDevice } from "../../../src/gpu/device";
 vi.mock("intraspatial/gpu/spatial/tcmRender", () => import("../../../src/gpu/spatial/tcmRender"));
 vi.mock("intraspatial/gpu/spatial/splatDensity", () => import("../../../src/gpu/spatial/splatDensity"));
 vi.mock("intraspatial/gpu/spatial/fieldMax", () => import("../../../src/gpu/spatial/fieldMax"));
+vi.mock("intraspatial/gpu/spatial/positions", () => import("../../../src/gpu/spatial/positions"));
 vi.mock("intraspatial/spatial/kernels", () => import("../../../src/spatial/kernels"));
 
 const { DensityLayer } = await import("./DensityLayer");

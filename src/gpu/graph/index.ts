@@ -34,6 +34,7 @@ export {
   SPATIAL,
   shapesEqual,
 } from "./handle";
+export { pointsPositions } from "./pointsPositions";
 export type { GraphMemo } from "./memo";
 export { createMemo } from "./memo";
 export type { MemoryReporting } from "./memory";
