@@ -41,6 +41,16 @@ describe("pointsPositions", () => {
     nodeBackend.release(second.buffer!);
   });
 
+  it("rejects an extent asked for just before the value is released, rather than measure the next value", async () => {
+    const device = await getDevice();
+    const v = await residentPoints([0, 0, 1, 1]);
+    const lease = leasePositions(device, pointsPositions(v));
+    const pending = lease.extent2; // waits on the pipeline before it reads the buffer
+    nodeBackend.release(v.buffer!);
+    await expect(pending).rejects.toThrow(/released/);
+    lease.release();
+  });
+
   it("refuses a value that is not resident points", async () => {
     expect(() => pointsPositions({ shape: { kind: "points", n: 2 }, dtype: "f32", data: new Float32Array(4) })).toThrow(/resident/);
     expect(() => pointsPositions({ shape: { kind: "scalar" }, dtype: "f32", data: new Float32Array(1) } as never)).toThrow(/not points/);

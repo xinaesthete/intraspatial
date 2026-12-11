@@ -351,9 +351,11 @@ function getCtx(device: GPUDevice): Promise<Ctx> {
   return ctx;
 }
 
+const FORGOTTEN = "positions: the value these points belonged to was released; its buffer now holds another";
+
 function extentsOf(device: GPUDevice, entry: Entry): Promise<{ e2: Extent | null; e3: Extent | null }> {
   if (entry.forgotten) {
-    return Promise.reject(new Error("positions: the value these points belonged to was released; its buffer now holds another"));
+    return Promise.reject(new Error(FORGOTTEN));
   }
   if (!entry.extents) {
     entry.running++;
@@ -369,6 +371,8 @@ async function computeExtents(device: GPUDevice, entry: Entry): Promise<{ e2: Ex
   const { x, y, z, n } = entry.positions;
   // Released while the pipeline compiled: nobody is waiting, so read nothing.
   if (entry.released) return { e2: null, e3: null };
+  // Forgotten meanwhile: the buffer may hold the next value now, which must not be measured as this.
+  if (entry.forgotten) throw new Error(FORGOTTEN);
   const who = "positions:extent";
   // No await from here to the submit: the uniform buffer is shared by every entry on the device.
   const bx = bindAxis(device, x, n, who);

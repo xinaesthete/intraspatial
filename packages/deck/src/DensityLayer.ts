@@ -360,6 +360,10 @@ type State = {
   /** Configured and initialised: GPU work may run. False after a configuration error, and the
    *  layer then draws nothing (having said why, once). */
   ready: boolean;
+  /** The layer instance deck currently holds this state on. deck makes a new instance for every
+   *  prop change and moves the state to it, so an async callback that began on an older instance
+   *  must refresh through this one, with the current props. */
+  current?: DensityLayer;
 };
 
 const sameBounds = (a: Bounds | null, b: Bounds | null) => a === b || (a !== null && b !== null && a.every((v, i) => v === b[i]));
@@ -436,6 +440,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
 
   override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const s = this.state;
+    s.current = this;
     if (!s.ready) return;
     const triggers = changeFlags.updateTriggersChanged;
     const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
@@ -511,12 +516,16 @@ export class DensityLayer extends Layer<DensityLayerProps> {
       this.fail(e instanceof Error ? e.message : String(e));
       return null;
     }
-    // The old lease may be the same entry; releasing after leasing keeps its upload alive.
-    if (s.lease) {
+    const sameEntry = sameLease(s.lease, lease);
+    if (sameEntry && !rewritten) {
+      // The same points: keep the lease already held, which a pending extent may be waiting on.
+      lease.release();
+      lease = s.lease!;
+    } else if (s.lease) {
+      // Released after leasing, so an upload the two share stays alive.
       if (s.busy) s.retiredLeases.push(s.lease);
       else s.lease.release();
     }
-    const sameEntry = sameLease(s.lease, lease);
     s.lease = lease;
     s.pointCount = lease.n;
     const changed = !sameEntry || rewritten || boundsChanged;
@@ -531,13 +540,14 @@ export class DensityLayer extends Layer<DensityLayerProps> {
     if (!sameEntry) s.dataBounds = null;
     lease.extent2
       .then((e) => {
-        if (s.finalized || s.lease !== lease || this.props.bounds) return;
+        const layer = s.current ?? this;
+        if (s.finalized || s.lease !== lease || layer.props.bounds) return;
         const next: Bounds | null = e ? [e.min[0]!, e.min[1]!, e.max[0]!, e.max[1]!] : null;
         if (sameBounds(next, s.dataBounds)) return;
         s.dataBounds = next;
         s.version++;
-        this.refresh();
-        this.setNeedsRedraw();
+        layer.refresh();
+        layer.setNeedsRedraw();
       })
       .catch((e: unknown) => this.raiseError(e instanceof Error ? e : new Error(String(e)), "DensityLayer bounds"));
     return changed;
@@ -686,7 +696,7 @@ export class DensityLayer extends Layer<DensityLayerProps> {
         if (s.finalized) return;
         if (s.again) {
           s.again = false;
-          this.refresh();
+          (s.current ?? this).refresh();
         }
       });
   }

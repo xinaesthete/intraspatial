@@ -334,6 +334,9 @@ type State = {
   /** Configured and initialised: GPU work may run. False after a configuration error. */
   ready: boolean;
   finalized: boolean;
+  /** The layer instance deck currently holds this state on (see `DensityLayer`'s): an extent that
+   *  arrives after a prop change refreshes through it, with the current props. */
+  current?: TcmLayer;
 };
 
 const toUnit = (c: Color): [number, number, number, number] => [c[0] / 255, c[1] / 255, c[2] / 255, (c[3] ?? 255) / 255];
@@ -411,6 +414,7 @@ export class TcmLayer extends Layer<TcmLayerProps> {
 
   override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const s = this.state;
+    s.current = this;
     if (!s.ready) return;
     const triggers = changeFlags.updateTriggersChanged;
     const rewritten = Boolean(triggers && (triggers.all || triggers.positions));
@@ -465,7 +469,13 @@ export class TcmLayer extends Layer<TcmLayerProps> {
       return null;
     }
     const changed = rewritten || !sameLease(s.lease, lease);
-    s.lease?.release();
+    if (!changed) {
+      // The same points: keep the lease already held, which a pending extent may be waiting on.
+      lease.release();
+      lease = s.lease!;
+    } else {
+      s.lease?.release();
+    }
     s.lease = lease;
     s.pointCount = lease.n;
     if (changed && !hostColumns(source)) {
@@ -487,8 +497,9 @@ export class TcmLayer extends Layer<TcmLayerProps> {
         s.boundsA = b;
         s.boundsAll = b;
         s.version++;
-        this.refresh();
-        this.setNeedsRedraw();
+        const layer = s.current ?? this;
+        layer.refresh();
+        layer.setNeedsRedraw();
       })
       .catch((e: unknown) => this.raiseError(e instanceof Error ? e : new Error(String(e)), "TcmLayer bounds"));
   }

@@ -18,7 +18,9 @@ const gpu = vi.hoisted(() => {
   /** Kernel calls parked at their internal await, released by the test. */
   const parked: { kernel: string; release: () => void }[] = [];
   const park = (kernel: string) => new Promise<void>((release) => parked.push({ kernel, release }));
-  return { errors, use, parked, park };
+  /** σ of each splat started, in order. */
+  const sigmas: number[] = [];
+  return { errors, use, parked, park, sigmas };
 });
 
 vi.mock("@luma.gl/engine", () => ({
@@ -31,7 +33,8 @@ vi.mock("@luma.gl/engine", () => ({
 }));
 
 vi.mock("intraspatial/gpu/spatial/splatDensity", () => ({
-  async splatDensityResident(points: { x: { buffer: FakeBuffer } }, _n: number, dst: FakeBuffer) {
+  async splatDensityResident(points: { x: { buffer: FakeBuffer } }, _n: number, dst: FakeBuffer, opts: { sigma: number }) {
+    gpu.sigmas.push(opts.sigma);
     await gpu.park("splat"); // the real one awaits its per-device state before encoding
     gpu.use(points.x.buffer, "submit");
     gpu.use(dst, "submit");
@@ -107,6 +110,7 @@ beforeEach(() => {
   vi.stubGlobal("GPUBufferUsage", { STORAGE: 0x80, COPY_DST: 0x8, COPY_SRC: 0x4, UNIFORM: 0x40 });
   gpu.errors.length = 0;
   gpu.parked.length = 0;
+  gpu.sigmas.length = 0;
   shared.clear();
 });
 
@@ -206,6 +210,19 @@ describe("DensityLayer teardown", () => {
   });
 });
 
+/** deck's prop update: a new layer instance that takes over the state. */
+function replace(m: ReturnType<typeof mountLayer>, props: object) {
+  const oldProps = m.layer.props;
+  const next = new DensityLayer({ ...oldProps, ...props });
+  Object.assign(next, {
+    context: m.context,
+    internalState: (m.layer as unknown as { internalState: unknown }).internalState,
+    state: m.layer.state,
+  });
+  next.updateState({ props: next.props, oldProps, context: m.context, changeFlags: { somethingChanged: true } } as never);
+  m.layer = next;
+}
+
 describe("DensityLayer positions", () => {
   it("without host bounds, splats once the registry's extent arrives", async () => {
     const { layer } = mountLayer({});
@@ -231,6 +248,22 @@ describe("DensityLayer positions", () => {
     await flush();
     expect(m.layer.state.version).toBe(version);
     expect(gpu.parked).toEqual([]); // no extent asked for, no splat started
+  });
+
+  it("a new object for the same points before the extent arrives still gets the extent", async () => {
+    const m = mountLayer({});
+    replace(m, { positions: { x: m.layer.props.x, y: m.layer.props.y } });
+    await release("extent");
+    expect(m.layer.state.dataBounds).toEqual([0, 0, 0.9, 0.9]);
+    expect(m.layer.state.busy).toBe(true);
+  });
+
+  it("an extent that arrives after a prop change splats with the new props", async () => {
+    const m = mountLayer({});
+    replace(m, { bandwidth: 0.2 }); // a new instance; the extent's callback began on the old one
+    await release("extent");
+    expect(gpu.sigmas).toHaveLength(1);
+    expect(gpu.sigmas[0]).toBeGreaterThan(0.05);
   });
 
   it("releases a replaced lease only once the splat holding it has settled", async () => {

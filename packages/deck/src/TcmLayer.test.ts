@@ -60,19 +60,25 @@ const shared = vi.hoisted(() => new Map<object, { buffer: { destroy(): void }; u
 const extents = vi.hoisted(() => ({ asked: 0 }));
 vi.mock("intraspatial/gpu/spatial/positions", () => ({
   invalidatePositions() {},
-  leasePositions(device: { createBuffer(p: { size: number; label: string }): FakeBuffer }, source: { x: ArrayLike<number>; n?: number }) {
-    const n = source.n ?? source.x.length;
-    let entry = shared.get(source.x);
+  leasePositions(
+    device: { createBuffer(p: { size: number; label: string }): FakeBuffer },
+    source: { x: ArrayLike<number> | { buffer: FakeBuffer }; y: unknown; n?: number },
+  ) {
+    // Axes on the GPU are keyed by their buffer and used as they are; host arrays get an upload.
+    const gpuAxes = "stride" in source.x ? (source.x as { buffer: FakeBuffer }) : undefined;
+    const n = source.n ?? (source.x as ArrayLike<number>).length;
+    const k = gpuAxes ? gpuAxes.buffer : source.x;
+    let entry = shared.get(k);
     if (!entry) {
-      entry = { buffer: device.createBuffer({ size: n * 8, label: "positions" }), users: 0 };
-      shared.set(source.x, entry);
+      entry = { buffer: gpuAxes ? { destroy() {} } : device.createBuffer({ size: n * 8, label: "positions" }), users: 0 };
+      shared.set(k, entry);
     }
     entry.users++;
     const { buffer } = entry;
     let released = false;
     return {
-      x: { buffer, offset: 0, stride: 1 },
-      y: { buffer, offset: n, stride: 1 },
+      x: gpuAxes ? { ...source.x } : { buffer, offset: 0, stride: 1 },
+      y: gpuAxes ? { ...(source.y as object) } : { buffer, offset: n, stride: 1 },
       n,
       get extent2() {
         extents.asked++;
@@ -82,7 +88,7 @@ vi.mock("intraspatial/gpu/spatial/positions", () => ({
         if (released) return;
         released = true;
         if (--entry.users === 0) {
-          shared.delete(source.x);
+          shared.delete(k);
           buffer.destroy();
         }
       },
@@ -274,5 +280,16 @@ describe("TcmLayer positions", () => {
     // Every B weight counts, over the extent [0, 0.9]².
     expect(gpu.renders[0]!.input.rhoB).toBeCloseTo(34 / 0.81, 4);
     expect(m.layer.state.boundsA).toEqual([0, 0, 0.9, 0.9]);
+  });
+
+  it("a new object for the same GPU axes before the extent arrives still renders, and with the latest props", async () => {
+    const handle = new FakeGPUDevice();
+    const buffer = handle.createBuffer({ size: N * 8, label: "host:xy" });
+    const axes = () => ({ x: { buffer, offset: 0, stride: 2 }, y: { buffer, offset: 1, stride: 2 }, n: N }) as never;
+    const m = mountLayer({ positions: axes() }, handle);
+    m.setProps({ positions: axes(), radius: 0.3 });
+    await flush();
+    expect(gpu.renders).toHaveLength(1);
+    expect(gpu.renders[0]!.o).toMatchObject({ radius: 0.3 });
   });
 });
