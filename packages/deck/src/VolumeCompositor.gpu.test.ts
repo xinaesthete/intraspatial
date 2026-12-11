@@ -410,7 +410,8 @@ describe("VolumeCompositor", () => {
     // Strong glow: half opaque after ln 2 / 4 of the line, at z = 1 - 0.173, before the shell.
     const strong = await read(4);
     expect(strong.point?.cloud).toEqual({ source: 0 });
-    expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.04);
+    // Found within its step (here 0.0625 long), not at the step's end.
+    expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.005);
     field.destroy();
   });
 });

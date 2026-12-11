@@ -275,9 +275,10 @@ fn image_value(p: vec3<f32>) -> vec4<f32> {
   return textureSampleLevel(imageAtlas, fieldSampler, (vec3<f32>(e.xyz) * im.brick.xyz + local) / im.atlas.xyz, 0.0);
 }
 
-/** Lays the image's glow over a stretch dt long at p under what is in front. Where the pixel first
- *  passes half opaque is its point, if no shell came first. */
-fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
+/** Lays the image's glow over the stretch dt long that ends at p (sampled there), under what is in
+ *  front. Where the pixel first passes half opaque is its point, if no shell came first: found
+ *  within the stretch, as if the glow were even along it. */
+fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
   let im = u.image;
   let full = clamp((v - im.low) / max(im.high - im.low, vec4<f32>(1e-12)), vec4<f32>(0.0), vec4<f32>(1.0));
   let sigma = full * im.opacity;
@@ -287,9 +288,12 @@ fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>,
   }
   let rgb = (sigma.x * im.colors[0].rgb + sigma.y * im.colors[1].rgb + sigma.z * im.colors[2].rgb + sigma.w * im.colors[3].rgb) / total;
   let a = 1.0 - exp(-total * dt);
-  *acc = *acc + (1.0 - (*acc).a) * vec4<f32>(rgb * a, a);
+  let before = (*acc).a;
+  *acc = *acc + (1.0 - before) * vec4<f32>(rgb * a, a);
   if ((*hit).w == 0.0 && (*acc).a >= 0.5) {
-    *hit = vec4<f32>(p, CLOUD);
+    // 1 - (1 - before) * exp(-total * x) = 0.5.
+    let x = clamp(log(2.0 * (1.0 - before)) / total, 0.0, dt);
+    *hit = vec4<f32>(p - dir * (dt - x), CLOUD);
   }
 }
 
@@ -312,16 +316,18 @@ fn span_of(lo: vec3<f32>, hi: vec3<f32>, p0: vec3<f32>, dir: vec3<f32>) -> vec2<
   return vec2<f32>(max(near.x, max(near.y, near.z)), min(far.x, min(far.y, far.z)));
 }
 
-/** How far the line may jump from t without meeting a shell or a glow, and when to ask again. Where
- *  some field's brick holds one of its levels, or the image's brick glows: (t, where that brick
- *  ends), as the line cannot jump before then. Else the nearest point where some brick ends (or a
- *  box begins), twice. */
-fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
+/** How far the line may jump from t without meeting a shell or a glow, when to ask again, and how
+ *  long its steps may be until then. Where some field's brick holds one of its levels, or the image's
+ *  brick glows: (t, where that brick ends, half a voxel of the finest such brick), as the line cannot
+ *  jump before then. Else the nearest point where some brick ends (or a box begins), twice, and
+ *  NO_END. */
+fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
   let boxes = u32(u.frame.march.z);
   let levels = u32(u.frame.march.w);
   let p = p0 + dir * t;
   var until = NO_END;
   var held = -1.0;
+  var fine = NO_END;
   for (var s = 0u; s < boxes; s = s + 1u) {
     let b = u.boxes[s];
     let g = (p - b.origin.xyz) / b.origin.w;
@@ -355,6 +361,7 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
     let leaves = t + cell_exit(g, lo, min(lo + vec3<f32>(BRICK), b.dims.xyz), dir / b.origin.w);
     if (holds) {
       held = max(held, leaves);
+      fine = min(fine, 0.5 * b.origin.w);
     }
     until = min(until, leaves);
   }
@@ -380,14 +387,16 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
       let leaves = t + cell_exit(g, lo, min(lo + im.brick.xyz, im.dims.xyz), dir / im.voxel.xyz);
       if (glows) {
         held = max(held, leaves);
+        // Half a voxel of the level drawn here.
+        fine = min(fine, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)) * f32(1u << (e.w - 1u)));
       }
       until = min(until, leaves);
     }
   }
   if (held >= 0.0) {
-    return vec2<f32>(t, held);
+    return vec3<f32>(t, held, fine);
   }
-  return vec2<f32>(until, until);
+  return vec3<f32>(until, until, NO_END);
 }
 
 /** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
@@ -502,7 +511,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   }
   var hit = vec4<f32>(0.0);
   let maxSteps = u32(u.frame.march.x);
-  let dt = max(step, (leave - enter) / f32(maxSteps));
+  // The shortest step anywhere on the line: across the face after a jump, and the least any step is.
+  let least = (leave - enter) / f32(maxSteps);
+  let dt = max(step, least);
+  // The step where the line is: half a voxel of the finest brick there that holds something.
+  var here = dt;
   var before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
   // A line that enters from outside every box starts at 0, and its first step is taken whatever the
   // bricks say: it crosses the box's face, where a shell may close. One that starts inside a box
@@ -519,6 +532,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
       // Jump to just short of the next brick face; the step after crosses it.
       let clear = clear_until(p0, dir, t);
       held = clear.y;
+      here = max(select(clear.z, dt, clear.z >= NO_END), least);
       let land = min(clear.x, leave) - 0.05 * dt;
       if (land > t + dt) {
         t = land;
@@ -527,13 +541,14 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
         continue;
       }
     }
+    // A coarse brick's step stops at its far face, where the next brick says how long the next is.
+    let next = min(t + select(here, dt, must_step), leave);
     must_step = false;
-    let next = min(t + dt, leave);
     let at = p0 + dir * next;
     let after = sample_boxes(boxes, at);
     lay_crossings(before, after, p0, dir, t, next - t, &acc, &hit);
     // The glow of the stretch just stepped, laid after its shells.
-    lay_cloud(image_value(at), at, next - t, &acc, &hit);
+    lay_cloud(image_value(at), at, dir, next - t, &acc, &hit);
     before = after;
     t = next;
   }
