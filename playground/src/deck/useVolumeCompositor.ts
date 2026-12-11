@@ -3,7 +3,7 @@
 // `onInteractionStateChange`, and the element around it `onPointerMove` and `onPointerLeave`.
 //
 // deck cannot see the sources (they are not layers), so a change to them asks deck for a frame.
-// Keep `sources` and `options` stable (useMemo) or deck redraws every render.
+// Keep `sources` stable (useMemo) or deck redraws every render; `options` are compared by value.
 //
 // While the view moves (a drag, a zoom, a transition) the march runs at `preview` resolution; once
 // it has been still for a moment, one more frame draws it in full.
@@ -55,11 +55,14 @@ export function useVolumeCompositor(
   const ref = useRef<DeckGLRef | null>(null);
   const compositor = useMemo(() => (device ? new VolumeCompositor(device) : null), [device]);
   useEffect(() => () => compositor?.destroy(), [compositor]);
-  const latest = useRef({ sources, options, preview });
+  // The options by value, so a new object with the same values asks for no frame.
+  const { shading, maxSteps, resolution } = options ?? {};
+  const stable = useMemo((): CompositorOptions => ({ shading, maxSteps, resolution }), [shading, maxSteps, resolution]);
+  const latest = useRef({ sources, options: stable, preview });
   useEffect(() => {
-    latest.current = { sources, options, preview };
+    latest.current = { sources, options: stable, preview };
     ref.current?.deck?.redraw("volume compositor: sources changed");
-  }, [sources, options, preview]);
+  }, [sources, stable, preview]);
 
   const moving = useRef(false);
   const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);

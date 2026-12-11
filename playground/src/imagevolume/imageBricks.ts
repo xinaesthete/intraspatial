@@ -54,6 +54,7 @@ export class ImageBricks {
   private readonly per: [number, number, number];
   private readonly budget: number;
   private shown = "";
+  private picked: Omit<BrickStatus, "loading" | "queued"> = { shown: 0, finest: null, over: false };
 
   constructor(
     device: GPUDevice,
@@ -92,29 +93,25 @@ export class ImageBricks {
   }
 
   /** Asks for the bricks `viewport` needs at detail `q` (1: about a voxel per pixel). True when the
-   *  set shown changed. */
-  update(viewport: Viewport, q: number): { changed: boolean; status: BrickStatus } {
+   *  set shown changed; only then is the atlas told, as that rebuilds its page table. */
+  update(viewport: Viewport, q: number): boolean {
     const picked = selectWithinBudget(this.ms, cameraOf(viewport), this.budget, { q });
     const ids = picked.ok ? picked.value.chunks.map((c) => c.id) : this.floor;
-    const priority = new Map(picked.ok ? picked.value.chunks.map((c) => [chunkKey(c.id), c.nearestDepth]) : []);
+    const shown = ids.map(chunkKey).join(",");
+    if (shown === this.shown) return false;
+    this.shown = shown;
     this.atlas.show(ids);
+    const priority = new Map(picked.ok ? picked.value.chunks.map((c) => [chunkKey(c.id), c.nearestDepth]) : []);
     const requests = [...ids, ...this.floor].map((id) => ({ key: chunkKey(id), id, priority: priority.get(chunkKey(id)) ?? -1 }));
     this.wanted = new Set(requests.map((r) => r.key));
     this.scheduler.reconcile(requests);
-    const shown = ids.map(chunkKey).join(",");
-    const changed = shown !== this.shown;
-    this.shown = shown;
-    const finest = ids.length ? Math.min(...ids.map((id) => id.level)) : null;
-    return {
-      changed,
-      status: {
-        shown: ids.length,
-        finest,
-        loading: this.scheduler.loadingCount,
-        queued: this.scheduler.pendingCount,
-        over: !picked.ok,
-      },
-    };
+    this.picked = { shown: ids.length, finest: ids.length ? Math.min(...ids.map((id) => id.level)) : null, over: !picked.ok };
+    return true;
+  }
+
+  /** What the view asked for, and how many bricks are on their way. Reads only. */
+  status(): BrickStatus {
+    return { ...this.picked, loading: this.scheduler.loadingCount, queued: this.scheduler.pendingCount };
   }
 
   destroy(): void {

@@ -50,6 +50,12 @@ interface ChannelControl {
   readonly strength: number;
 }
 
+/** Module-level: a new object each render would read as new options, and redraw. */
+const OPTIONS = { shading: 1 };
+/** Keeps the status state as it is when nothing in it changed, so polling does not re-render. */
+const sameStatus = (a: BrickStatus | null, b: BrickStatus) =>
+  a !== null && a.shown === b.shown && a.finest === b.finest && a.loading === b.loading && a.queued === b.queued && a.over === b.over;
+
 const fmt = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3));
 
 export function ImageVolume() {
@@ -132,7 +138,7 @@ export function ImageVolume() {
     return [image, { ...field.source, levels }];
   }, [opened, channels, shells]);
 
-  const volume = useVolumeCompositor(device, sources, { shading: 1 });
+  const volume = useVolumeCompositor(device, sources, OPTIONS);
   const { pointUnder } = volume;
 
   // The bricks the view needs, asked for after each frame whose view changed.
@@ -149,21 +155,21 @@ export function ImageVolume() {
       const was = last.current;
       if (was.bricks === b && was.q === q && was.matrix.every((v, i) => v === matrix[i])) return;
       last.current = { matrix: [...matrix], q, bricks: b };
-      const { changed, status } = b.update(viewport, q);
-      setBricks(status);
-      if (changed) redraw();
+      if (b.update(viewport, q)) redraw();
+      const status = b.status();
+      setBricks((was) => (sameStatus(was, status) ? was : status));
     },
     [volume, opened, q, redraw],
   );
-  // The queue drains between view changes too.
+  // The queue drains between frames too: show its counts.
   useEffect(() => {
     if (!opened) return;
     const timer = setInterval(() => {
-      const viewport = volume.ref.current?.deck?.getViewports()[0];
-      if (viewport) setBricks(opened.bricks.update(viewport, q).status);
+      const status = opened.bricks.status();
+      setBricks((was) => (sameStatus(was, status) ? was : status));
     }, 500);
     return () => clearInterval(timer);
-  }, [opened, q, volume.ref]);
+  }, [opened]);
 
   const getPivot = useCallback<PivotPicker>(
     (pos) => {
