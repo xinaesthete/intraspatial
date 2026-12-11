@@ -382,6 +382,22 @@ describe("VolumeCompositor", () => {
     atlas.destroy();
   });
 
+  it("jumps a region whole only where the brick asked for is the one drawn", async () => {
+    const device = await getDevice();
+    // Level 1 dark; of level 0, only (1, 1, 2) is held, and bright. The view asks for every level-0
+    // brick, so the dark level-1 brick over (1, 1, 2) stands in for its other seven: its whole region
+    // is not one entry, and a line from the near side must not jump it.
+    const atlas = imageAtlas(device, 1, [
+      ...everyBrick(1).map((id): [BrickId, number[]] => [id, [0.05]]),
+      [{ level: 0, x: 1, y: 1, z: 2 }, [1]],
+    ]);
+    atlas.show(everyBrick(0));
+    const bytes = await composite([image(atlas, [{ window: [0.1, 1], color: [255, 255, 255], opacity: 2 }])]);
+    expect(Math.abs(pixel(bytes, 24, 40)[3]! - glow(1))).toBeLessThanOrEqual(2);
+    expect(pixel(bytes, 8, 40)[3]).toBe(0);
+    atlas.destroy();
+  });
+
   it("mixes an image's glow with a field's shells, and reads back whichever is met first", async () => {
     const device = await getDevice();
     const field = await radialField(device);

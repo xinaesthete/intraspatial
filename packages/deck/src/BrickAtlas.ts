@@ -4,7 +4,10 @@
 // A brick is a block of `brick` voxels of one level, all channels. Level L's voxel is 2^L of
 // level 0's along every axis, so brick (L, x, y, z) covers level-0 bricks x·2^L to (x + 1)·2^L - 1
 // on x (and so on). Bricks live in the slots of one 3D texture, the atlas. The page table has one
-// texel per level-0 brick: the slot of the brick drawn there and its level + 1 (0: nothing).
+// texel per level-0 brick: the slot of the brick drawn there; and in the last byte its level + 1
+// (0: nothing) in the low four bits, and in the high four the level of the brick the view asked for
+// there. Every cell of that brick's region holds the same entry, so the march can check and jump the
+// region whole (an ancestor standing in may also cover cells that show finer bricks).
 //
 // `show` says which bricks the view wants. Each is drawn as itself if held, else as its nearest
 // held ancestor: blur that sharpens as bricks arrive, never a hole once the coarsest level is in.
@@ -76,6 +79,7 @@ export class BrickAtlas {
     const [bx, by, bz] = layout.brick;
     const [sx, sy, sz] = layout.slots;
     if (Math.max(sx, sy, sz) > 255) throw new Error("BrickAtlas: at most 255 slots along an axis");
+    if (layout.levels > 15) throw new Error("BrickAtlas: at most 15 levels");
     this.pageDims = [Math.ceil(layout.dims[0] / bx), Math.ceil(layout.dims[1] / by), Math.ceil(layout.dims[2] / bz)];
     this.texelChannels = channels === 3 ? 4 : channels;
     this.format = channels === 1 ? "r16float" : channels === 2 ? "rg16float" : "rgba16float";
@@ -229,7 +233,7 @@ export class BrickAtlas {
             page[o] = slot[0]!;
             page[o + 1] = slot[1]!;
             page[o + 2] = slot[2]!;
-            page[o + 3] = level + 1;
+            page[o + 3] = (id.level << 4) | (level + 1);
           }
         }
       }

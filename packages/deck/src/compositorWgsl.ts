@@ -265,11 +265,12 @@ fn image_value(p: vec3<f32>) -> vec4<f32> {
   let pages = vec3<i32>(textureDimensions(pageTable));
   let cell = min(vec3<i32>(g / im.brick.xyz), pages - vec3<i32>(1));
   let e = textureLoad(pageTable, cell, 0);
-  if (e.w == 0u) {
+  let drawn = e.w & 15u;
+  if (drawn == 0u) {
     return vec4<f32>(0.0);
   }
   // The brick's level voxel is s of level 0's. Where it starts, and p within it, in its own voxels.
-  let s = f32(1u << (e.w - 1u));
+  let s = f32(1u << (drawn - 1u));
   let first = floor(vec3<f32>(cell) / s) * im.brick.xyz;
   let local = clamp(g / s - first, vec3<f32>(0.5), im.brick.xyz - vec3<f32>(0.5));
   return textureSampleLevel(imageAtlas, fieldSampler, (vec3<f32>(e.xyz) * im.brick.xyz + local) / im.atlas.xyz, 0.0);
@@ -374,21 +375,24 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
         until = min(until, span.x);
       }
     } else {
-      // The page table's cell: dark if nothing is drawn there, or its brick's highest values are all
-      // below the low ends of the channels that glow.
+      // The region of the brick the view asked for here, which shares one entry: dark if nothing is
+      // drawn there, or the drawn brick's highest values are all below the low ends of the channels
+      // that glow.
       let cell = vec3<i32>(floor(g / im.brick.xyz));
       let e = textureLoad(pageTable, cell, 0);
+      let drawn = e.w & 15u;
       var glows = false;
-      if (e.w != 0u) {
+      if (drawn != 0u) {
         let high = textureLoad(imageRanges, vec3<i32>(e.xyz), 0);
         glows = any((high > im.low) & (im.opacity > vec4<f32>(0.0)));
       }
-      let lo = vec3<f32>(cell) * im.brick.xyz;
-      let leaves = t + cell_exit(g, lo, min(lo + im.brick.xyz, im.dims.xyz), dir / im.voxel.xyz);
+      let cells = f32(1u << (e.w >> 4u));
+      let lo = floor(vec3<f32>(cell) / cells) * cells * im.brick.xyz;
+      let leaves = t + cell_exit(g, lo, min(lo + cells * im.brick.xyz, im.dims.xyz), dir / im.voxel.xyz);
       if (glows) {
         held = max(held, leaves);
         // Half a voxel of the level drawn here.
-        fine = min(fine, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)) * f32(1u << (e.w - 1u)));
+        fine = min(fine, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)) * f32(1u << (drawn - 1u)));
       }
       until = min(until, leaves);
     }

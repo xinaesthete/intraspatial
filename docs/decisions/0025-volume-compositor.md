@@ -153,12 +153,12 @@ Checked:
 
 | Piece | What it does |
 |---|---|
-| `BrickAtlas(device, layout)` | one image's bricks on the device: a 3D texture of slots (`r16float`, `rg16float` or `rgba16float` by channel count), a page table (`rgba8uint`, one texel per level-0 brick: slot and level + 1) and each slot's highest value per channel (`rgba32float`). `put(id, data, extent)` converts to f16 on the host and pads short bricks by repeating the edge. `show(ids)` draws each brick as itself or its nearest held ancestor; the coarsest level is never evicted, other bricks least recently shown first |
+| `BrickAtlas(device, layout)` | one image's bricks on the device: a 3D texture of slots (`r16float`, `rg16float` or `rgba16float` by channel count), a page table (`rgba8uint`, one texel per level-0 brick: slot; level drawn + 1 and the level asked for, four bits each) and each slot's highest value per channel (`rgba32float`). `put(id, data, extent)` converts to f16 on the host and pads short bricks by repeating the edge. `show(ids)` draws each brick as itself or its nearest held ancestor; the coarsest level is never evicted, other bricks least recently shown first |
 | Level mapping | level L's voxel is 2^L of level 0's on every axis, so brick (L, x, y, z) covers level-0 bricks x·2^L … (x + 1)·2^L − 1. Unlike the three.js renderer, bricks are not stretched to a full brick at the volume's edge, so the mapping is exact at every level |
 | `ImageVolumeSource` | `{ atlas, origin, voxel (per axis), channels: { window, color, opacity }[] }`, passed among the sources. At most one per draw |
 | March | per step: the page table names the brick, the atlas is sampled within it (clamped half a voxel inside: no apron, so faint seams). Each channel's opacity per unit length is `opacity × clamp((v − low) / (high − low))`; their colours mix by opacity, and a step of length dt absorbs `1 − exp(−σ·dt)`. Glow is laid after the shells of the same step |
 | Adaptive step | each step is half a voxel of the finest brick at the point that can show something: a field brick holding a level, or an image brick that glows (its own level). Taken where the line could not jump, so dark and empty space still jumps; the step across a face after a jump is the finest anywhere on the line. A coarse brick's step is not cut at its face, so it can run one coarse step into a finer brick |
-| Skipping | a page-table cell is dark if nothing is drawn there or its brick's highest values are all at or below the low ends; the line jumps it like an empty brick of a field |
+| Skipping | the region of the brick the view asked for is dark if nothing is drawn there or the drawn brick's highest values are all at or below the low ends; the line jumps it like an empty brick of a field. Checked and jumped by that region (every cell of it holds one entry), not by level-0 cell. Not by the drawn brick's region: an ancestor standing in may also cover cells that show finer bricks |
 | Point texture | w = 9 where the glow first makes the pixel half opaque before any shell: `readPoint` returns `{ position, cloud: { source } }`. The point is solved within its step, as if the glow were even along it |
 | Page (`imagevolume.html`, prototype) | Punch1 (3101×2376×6822, 2 channels, HTJ2K) streamed as 64×64×32 bricks cut from the store's 512×512×32 chunks (the last six decoded chunks kept per channel). `selectWithinBudget` over the bricks, budget the atlas's 256 slots (128 MiB) less the coarsest level, nearest first through `LoadScheduler`. The shells are channel 1's coarsest level, resampled on the GPU onto cubes and softened. `PivotOrbitController` turns about the point under the pointer |
 
@@ -167,7 +167,9 @@ Checked:
   and ended at deck's depth; each brick read from its own slot, with level 1 standing in (values that
   vary across the brick, so the level's scale is checked); a bright brick among dark ones with
   skipping on; a field's shells inside the glow, and the readback giving the shell or the cloud,
-  whichever is met first (the glow's point to 0.005 within a step of 0.0625). Mutations caught: ignoring the level's scale, never glowing (skipping
+  whichever is met first (the glow's point to 0.005 within a step of 0.0625); a dark ancestor
+  standing in around a bright finer brick, which must not be jumped whole. Mutations caught: jumping
+  the drawn brick's region instead of the one asked for, ignoring the level's scale, never glowing (skipping
   everything), no cloud readback, no image span, no ancestor fallback, swapped channel colours.
 - **On the page:** Punch1 streams in at level 4 for the whole column (168 bricks) and level 3 when
   zoomed in; the shells show inside the glow. A click names the faint shell over the column, and,
@@ -180,16 +182,17 @@ Checked:
   same, with 84 level-3 bricks over the part nearest the eye. Stepping by level 0's voxel first cost
   191 ms for level 4's image alone, capped at 1024 steps per pixel.
 
-  | | step by finest level drawn | adaptive step |
-  |---|---|---|
-  | level 4, image | 56 ms | 62 ms |
-  | level 4, both | 107 ms | 118 ms |
-  | mixed, image | 108 ms | 64 ms |
-  | mixed, both | 206 ms | 123 ms |
-  | mixed, both, preview at 0.5 | 73 ms | 44 ms |
+  | | step by finest level drawn | adaptive step | + regions |
+  |---|---|---|---|
+  | level 4, image | 56 ms | 62 ms | 42 ms |
+  | level 4, both | 107 ms | 118 ms | 78 ms |
+  | mixed, image | 108 ms | 64 ms | 44 ms |
+  | mixed, both | 206 ms | 123 ms | 84 ms |
+  | mixed, both, preview at 0.5 | 73 ms | 44 ms | 28 ms |
 
-  Adaptive steps hold the cost to that of the coarse level, whatever finer bricks arrive; one level
-  throughout costs about 10% more (the extra choice per brick).
+  Adaptive steps hold the cost to that of the coarse level, whatever finer bricks arrive. Checking
+  by region rather than level-0 cell then saves a third: a level-4 brick was rechecked at every one
+  of its level-0 cells' faces.
 
 Known limits of phase 3: one image per draw, four channels; no apron, so brick faces can show as
 faint seams; a step can overrun a coarse brick's face into a finer one by one coarse step; the
@@ -209,6 +212,6 @@ geospatial ones.
 |---|---|
 | Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
-| Frame cost | measured (above); the preview covers moving the view. With an image and a field, full frames are about 120 ms (preview 44 ms) after the adaptive step. Next levers: a page table whose cells are the drawn bricks (cells are level-0 bricks now, so a level-4 brick is rechecked at every level-0 face), and a coarser step where the pixel is already mostly opaque. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
+| Frame cost | measured (above); the preview covers moving the view. With an image and a field, full frames are about 80 ms (preview 28 ms) after the adaptive step and region checks. Next lever: a coarser step where the pixel is already mostly opaque. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | settled: deck's picking pass does not see the compositor; picking volumes goes through phase 2's point texture |
