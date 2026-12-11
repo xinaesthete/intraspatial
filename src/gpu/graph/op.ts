@@ -11,6 +11,7 @@
 
 import type { z } from "zod";
 import type { GpuBackend } from "./backend";
+import { opDefaults } from "./defineOp";
 import type { OpDescriptor, OpHelp, PortDecl } from "./descriptor";
 import type { Basis, ElementType, FieldRole, FieldValue, ResolvedPlacement, Shape, ShapeKind, TensorAxis } from "./handle";
 import type { Warp } from "./warp";
@@ -162,9 +163,7 @@ export function param<T>(params: Params, spec: ParamSpec): T {
 
 /** Default params for an op type (all declared defaults). */
 export function defaultParams(op: OpType): Params {
-  const out: Params = {};
-  for (const p of op.params) out[p.name] = p.default;
-  return out;
+  return opDefaults(op);
 }
 
 /** True when every host-resident output is all-finite. A **test** helper: the executor no

@@ -46,6 +46,8 @@ function fromAlias(file, root, spec) {
 function withExtension(file, spec) {
   const base = resolve(dirname(file), spec);
   const ext = file.endsWith(".d.ts") ? ".d.ts" : ".js";
+  // `.` and `..` name a directory, never a sibling file of the same name.
+  if (spec === "." || spec === "..") return existsSync(join(base, `index${ext}`)) ? `${spec}/index.js` : undefined;
   if (existsSync(`${base}${ext}`)) return `${spec}.js`;
   if (existsSync(join(base, `index${ext}`))) return `${spec.replace(/\/$/, "")}/index.js`;
   return undefined;

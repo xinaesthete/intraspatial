@@ -85,13 +85,24 @@ export interface ParamJSONSchema extends ParamMeta {
   [keyword: string]: unknown;
 }
 
-/** The params' JSON form, in its input view: a param with a default is not required. */
+/** The params' JSON form, in its input view: a param with a default is not required. A param zod
+ *  moved into `$defs` (one with a meta `id`) is resolved in place, so each property is self-contained. */
 export function paramsJSONSchema(params: z.ZodObject): { properties: Record<string, ParamJSONSchema>; required: string[] } {
   const json = z.toJSONSchema(params, { io: "input", unrepresentable: "any" }) as {
     properties?: Record<string, ParamJSONSchema>;
     required?: string[];
+    $defs?: Record<string, ParamJSONSchema>;
   };
-  return { properties: json.properties ?? {}, required: json.required ?? [] };
+  const defs = json.$defs ?? {};
+  const resolve = (p: ParamJSONSchema, depth = 0): ParamJSONSchema => {
+    const ref = typeof p.$ref === "string" && p.$ref.startsWith("#/$defs/") ? p.$ref.slice("#/$defs/".length) : undefined;
+    if (ref === undefined || !Object.hasOwn(defs, ref) || depth > 8) return p;
+    const { $ref: _, ...rest } = p;
+    return { ...resolve(defs[ref]!, depth + 1), ...rest };
+  };
+  const properties: Record<string, ParamJSONSchema> = {};
+  for (const [name, p] of Object.entries(json.properties ?? {})) properties[name] = resolve(p);
+  return { properties, required: json.required ?? [] };
 }
 
 /** Every param's declared default (params without one are left out). */
@@ -177,7 +188,7 @@ export function expandInputs<K extends string>(
       out.push(d);
       continue;
     }
-    const members = groups[d.name] ?? [];
+    const members = Object.hasOwn(groups, d.name) ? groups[d.name]! : [];
     const { min = 0, max = Infinity } = d.many;
     if (members.length < min || members.length > max) {
       throw new Error(`${desc.name}: group "${d.name}" has ${members.length} members, wants ${min}–${max}`);
@@ -226,7 +237,7 @@ export function inputProblems(
   const keys = new Set(ports.map((p) => p.name));
   const problems: string[] = [];
   for (const p of ports) {
-    if (!p.optional && !(p.name in inputs)) problems.push(`missing input "${p.name}"`);
+    if (!p.optional && !Object.hasOwn(inputs, p.name)) problems.push(`missing input "${p.name}"`);
   }
   for (const k of Object.keys(inputs)) {
     if (!keys.has(k)) problems.push(`no input port "${k}"`);

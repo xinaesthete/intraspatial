@@ -19,6 +19,7 @@ import type {
   TensorAxis,
 } from "./handle";
 import { SCALAR, SPATIAL } from "./handle";
+import { opDefaults } from "./defineOp";
 import type { Params } from "./op";
 import { getOp } from "./registry";
 
@@ -225,9 +226,7 @@ export class Graph {
     // Declared defaults first, then overlay everything the caller supplied — this
     // keeps undeclared pass-through params (e.g. an explicit `bbox`) that ops read
     // but the palette doesn't surface.
-    const merged: Params = {};
-    for (const p of def.params) merged[p.name] = p.default;
-    Object.assign(merged, params);
+    const merged: Params = { ...opDefaults(def), ...params };
     const outShapes = def.inferShapes(inShapes, merged);
     // Element inference is opt-in; ops that don't declare it keep the legacy
     // all-scalar contract (ADR-0004). Rejection of a wrong element happens here.

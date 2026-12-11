@@ -5,9 +5,9 @@
 //   `ParamSpec[]`. A host that lists intraspatial's ops reads descriptors only.
 // Runtime-free like `./descriptor`: zod is the only value import.
 import { z } from "zod";
-import { type OpDescriptor, paramsJSONSchema } from "./descriptor";
+import { defaultParamsOf, type OpDescriptor, paramsJSONSchema } from "./descriptor";
 import type { ShapeKind } from "./handle";
-import type { OpType, ParamSpec } from "./op";
+import type { OpType, Params, ParamSpec } from "./op";
 
 type Kind = ShapeKind | "any";
 
@@ -17,11 +17,15 @@ export type OpRuntime = Omit<
   "name" | "version" | "label" | "describe" | "category" | "help" | "inputs" | "outputs" | "params" | "descriptor"
 >;
 
-/** An `OpType` from a descriptor and a runtime. Its inputs must be plain ports: the executor does
- *  not expand port groups yet. */
+/** An `OpType` from a descriptor and a runtime. The GPU runtime builds a node from the declared
+ *  ports alone, so a descriptor with a port group, an optional input or `deriveOutputs` is refused
+ *  until the graph and executor handle them. */
 export function defineOp<P extends z.ZodObject>(desc: OpDescriptor<P, Kind>, runtime: OpRuntime): OpType {
+  const refuse = (what: string) => new Error(`${desc.name}: the GPU runtime has no ${what} yet`);
+  if (desc.deriveOutputs) throw refuse("derived outputs");
   const inputs = desc.inputs.map((p) => {
-    if ("many" in p) throw new Error(`${desc.name}: the GPU runtime has no port groups yet ("${p.name}")`);
+    if ("many" in p) throw refuse(`port groups ("${p.name}")`);
+    if (p.optional) throw refuse(`optional inputs ("${p.name}")`);
     return p;
   });
   return {
@@ -39,8 +43,9 @@ export function defineOp<P extends z.ZodObject>(desc: OpDescriptor<P, Kind>, run
   };
 }
 
-const SAFE = Number.MAX_SAFE_INTEGER;
-const bound = (v: number | undefined): number | undefined => (v === undefined || Math.abs(v) >= SAFE ? undefined : v);
+/** A bound, less the ±`MAX_SAFE_INTEGER` zod writes for every integer schema: not a declared range. */
+const bound = (v: number | undefined, int: boolean): number | undefined =>
+  int && v !== undefined && Math.abs(v) === Number.MAX_SAFE_INTEGER ? undefined : v;
 
 /** The `ParamSpec[]` a descriptor's params imply. A param no `ParamType` holds (a string, an array,
  *  a record) is left out: a UI reads it from `paramsJSONSchema` instead. */
@@ -58,11 +63,12 @@ export function paramSpecsOf(desc: Pick<OpDescriptor, "params">): ParamSpec[] {
     };
     let spec: ParamSpec;
     if (p.type === "number" || p.type === "integer") {
+      const int = p.type === "integer";
       spec = {
         ...common,
-        type: p.type === "integer" ? "int" : "number",
-        min: bound(p.minimum ?? p.exclusiveMinimum),
-        max: bound(p.maximum ?? p.exclusiveMaximum),
+        type: int ? "int" : "number",
+        min: bound(p.minimum ?? p.exclusiveMinimum, int),
+        max: bound(p.maximum ?? p.exclusiveMaximum, int),
         step: p.step,
       };
     } else if (p.type === "boolean") {
@@ -123,4 +129,17 @@ export function descriptorOf(op: OpType): OpDescriptor<z.ZodObject, Kind> {
   };
   lifted.set(op, d);
   return d;
+}
+
+const defaults = new WeakMap<OpType, Params>();
+
+/** Every declared default of an op, a fresh copy each call. An op made by `defineOp` takes them from
+ *  its schema, so a param no `ParamSpec` holds (an array, a record) still gets its default. */
+export function opDefaults(op: OpType): Params {
+  let d = defaults.get(op);
+  if (!d) {
+    d = op.descriptor ? defaultParamsOf(op.descriptor) : Object.fromEntries(op.params.map((p) => [p.name, p.default]));
+    defaults.set(op, d);
+  }
+  return structuredClone(d);
 }

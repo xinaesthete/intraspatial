@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
-import { descriptorOf, paramSpecsOf } from "./defineOp";
+import { defineOp, descriptorOf, opDefaults, paramSpecsOf } from "./defineOp";
 import {
   controlsOf,
   defaultParamsOf,
@@ -129,6 +129,53 @@ describe("params", () => {
 
   it("give the ParamSpecs a ParamType can hold, and leave the rest to the JSON form", () => {
     expect(paramSpecsOf(zonalStats).map((s) => s.name)).toEqual(["minSupportFraction"]);
+  });
+});
+
+describe("review edge cases", () => {
+  const plain = { name: "x", version: 1, label: "X", outputs: [{ name: "out", kind: "grid" as const }] };
+
+  it("read only a group's own members, and only own inputs", () => {
+    const desc = defineDescriptor({ ...plain, inputs: [{ name: "toString", kind: "grid", many: {} }], params: z.object({}) });
+    expect(expandInputs(desc)).toEqual([]);
+    const req = defineDescriptor({ ...plain, inputs: [{ name: "toString", kind: "grid" }], params: z.object({}) });
+    expect(inputProblems(req, {}, {})).toEqual(['missing input "toString"']);
+    expect(inputProblems(req, {}, { toString: { kind: "node", node: "a" } })).toEqual([]);
+  });
+
+  it("resolve a param zod moved into $defs", () => {
+    const desc = { params: z.object({ gain: z.number().default(1).meta({ id: "gain", step: 0.1 }) }) };
+    expect(paramsJSONSchema(desc.params).properties.gain).toMatchObject({ type: "number", default: 1, step: 0.1 });
+    expect(defaultParamsOf(desc)).toEqual({ gain: 1 });
+    expect(paramSpecsOf(desc)).toEqual([{ name: "gain", type: "number", default: 1, step: 0.1 }]);
+  });
+
+  it("keep a large finite bound, drop zod's integer sentinel", () => {
+    const desc = { params: z.object({ a: z.number().min(0).max(1e20).default(1), n: z.number().int().default(2) }) };
+    expect(paramSpecsOf(desc)).toEqual([
+      { name: "a", type: "number", default: 1, min: 0, max: 1e20 },
+      { name: "n", type: "int", default: 2 },
+    ]);
+  });
+
+  it("default a param no ParamSpec holds, as a fresh copy", () => {
+    const op = defineOp(defineDescriptor({ ...plain, inputs: [], params: z.object({ weights: z.array(z.number()).default([1]) }) }), {
+      inferShapes: () => [{ kind: "scalar" }],
+      execute: async () => [],
+    });
+    expect(op.params).toEqual([]);
+    const a = opDefaults(op);
+    expect(a).toEqual({ weights: [1] });
+    (a.weights as number[]).push(2);
+    expect(opDefaults(op)).toEqual({ weights: [1] });
+  });
+
+  it("refuse on the GPU runtime what it cannot build yet", () => {
+    const run = { inferShapes: () => [], execute: async () => [] };
+    const base = { ...plain, params: z.object({}) };
+    expect(() => defineOp({ ...base, inputs: [{ name: "a", kind: "grid", optional: true }] }, run)).toThrow(/optional inputs/);
+    expect(() => defineOp({ ...base, inputs: [], deriveOutputs: () => [] }, run)).toThrow(/derived outputs/);
+    expect(() => defineOp({ ...base, inputs: [{ name: "g", kind: "grid", many: {} }] }, run)).toThrow(/port groups/);
   });
 });
 
