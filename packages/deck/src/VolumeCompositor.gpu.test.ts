@@ -13,16 +13,28 @@ const WHOLE: CompositorView = { viewProjectionMatrix: ORTHO, rect: [0, 0, SIZE, 
 /** deck's depth for world z: WebGL clip z (here -z / 2) mapped to 0..1. */
 const depthAt = (z: number) => (-z / 2 + 1) / 2;
 
-/** 1 − r / 0.9 at each voxel centre, 0 beyond: level v is a sphere of radius 0.9 (1 − v). */
-async function radialField(device: GPUDevice): Promise<GPUBuffer> {
-  const data = new Float32Array(N * N * N);
-  const voxel = 2 / N;
-  for (let z = 0; z < N; z++)
-    for (let y = 0; y < N; y++)
-      for (let x = 0; x < N; x++) {
+/** 1 − r / 0.9 at each voxel centre of an n³ grid over [-1, 1]³, 0 beyond: level v is a sphere of
+ *  radius 0.9 (1 − v). */
+async function radialField(device: GPUDevice, n = N): Promise<GPUBuffer> {
+  const data = new Float32Array(n * n * n);
+  const voxel = 2 / n;
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
         const c = (i: number) => -1 + (i + 0.5) * voxel;
-        data[x + N * (y + N * z)] = Math.max(0, 1 - Math.hypot(c(x), c(y), c(z)) / 0.9);
+        data[x + n * (y + n * z)] = Math.max(0, 1 - Math.hypot(c(x), c(y), c(z)) / 0.9);
       }
+  return upload(device, data);
+}
+
+/** 1 at each of the voxels, 0 elsewhere. */
+function hotVoxels(device: GPUDevice, at: [number, number, number][]): GPUBuffer {
+  const data = new Float32Array(N * N * N);
+  for (const [x, y, z] of at) data[x + N * (y + N * z)] = 1;
+  return upload(device, data);
+}
+
+function upload(device: GPUDevice, data: Float32Array): GPUBuffer {
   const buffer = device.createBuffer({
     label: "test:compositor:field",
     size: data.byteLength,
@@ -177,5 +189,55 @@ describe("VolumeCompositor", () => {
     expect(Math.abs(alpha(halfLeft, SIZE / 4, SIZE / 2) - shells(2, 128 / 255))).toBeLessThanOrEqual(3);
     expect(pixel(halfLeft, (SIZE * 3) / 4, SIZE / 2)).toEqual([0, 0, 0, 0]);
     field.destroy();
+  });
+
+  it("skips empty bricks without losing a shell that leans into one", async () => {
+    const device = await getDevice();
+    // Bricks are 8 voxels. Voxel x = 7 ends brick 0 and its shell at 0.15 reaches into brick 1;
+    // voxel x = 24 starts brick 3 and its shell reaches back into brick 2. Both sit mid-brick in z.
+    // Columns 16 and 47 look down grid x = 8.25 and 23.75, inside the neighbouring bricks, whose own
+    // voxels are all 0; row 48 looks down grid y = 7.75. There each field rises to 0.19: two walls.
+    const field = hotVoxels(device, [
+      [7, 7, 4],
+      [24, 7, 4],
+    ]);
+    const bytes = await composite([source(field, [{ value: 0.15, color: RED }])]);
+    expect(Math.abs(pixel(bytes, 16, 48)[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(3);
+    expect(Math.abs(pixel(bytes, 47, 48)[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(3);
+    expect(pixel(bytes, 32, 20)).toEqual([0, 0, 0, 0]);
+    field.destroy();
+  });
+
+  it("finds the face of a box the line enters after a jump", async () => {
+    const device = await getDevice();
+    // An empty box over everything, and a box over z < 0 that is 1 throughout: its level 0.5 is its
+    // faces. The line crosses the empty box's bricks, jumps to the second box, and meets two walls.
+    const empty = upload(device, new Float32Array(N * N * N));
+    const ones = upload(device, new Float32Array(N * N * (N / 2)).fill(1));
+    const bytes = await composite([
+      source(empty, [{ value: 0.5, color: BLUE }]),
+      { ...source(ones, [{ value: 0.5, color: RED }]), dims: [N, N, N / 2] },
+    ]);
+    expect(Math.abs(pixel(bytes, SIZE / 2, SIZE / 2)[3]! - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
+    empty.destroy();
+    ones.destroy();
+  });
+
+  it("packs fields that share a box, and marches boxes that differ", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const empty = upload(device, new Float32Array(N * N * N));
+    const coarse = await radialField(device, 16);
+    const red = [{ value: 0.5, color: RED }];
+    // The third field of a shared box: its brick ranges are in the second texel.
+    const third = await composite([source(empty, [{ value: 0.5, color: BLUE }]), source(empty, []), source(field, red)]);
+    const [r, , b, a] = pixel(third, SIZE / 2, SIZE / 2);
+    expect(Math.abs(a! - shells(2, 128 / 255))).toBeLessThanOrEqual(2);
+    expect(b!).toBe(0);
+    expect(Math.abs(r! - a!)).toBeLessThanOrEqual(2);
+    // A second box, coarser, around the same sphere: four walls on the centre line.
+    const two = await composite([source(field, red), { ...source(coarse, red), dims: [16, 16, 16], voxel: 2 / 16 }]);
+    expect(Math.abs(pixel(two, SIZE / 2, SIZE / 2)[3]! - shells(4, 128 / 255))).toBeLessThanOrEqual(3);
+    for (const buffer of [field, empty, coarse]) buffer.destroy();
   });
 });

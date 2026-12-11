@@ -12,13 +12,88 @@
 // `origin + (x + 0.5, y + 0.5, z + 0.5) * voxel`, interpolated between centres. Positions are in the
 // coordinates deck's view projects from (for an OrbitView with the default coordinate system, the
 // layers' own coordinates).
+//
+// Speed. Fields with the same box (dimensions, origin, voxel) share one: before the march, a compute
+// pass copies them into the channels of one 3D texture, so one filtered read samples up to four
+// fields, in place of eight loads each. It also records each brick's range per channel: the lowest
+// and highest value over its BRICK³ voxels and the neighbours they are interpolated with. Where no
+// level lies in the range of the brick the line is in, for any box, no shell can be met there, and
+// the line jumps to just before the nearest brick's far face. The step across that face is taken
+// as usual.
 
-/** Fields one pass marches through (storage bindings; WebGPU guarantees 8 per stage). */
+/** Fields one pass marches through; also the most boxes, and the most fields sharing one. */
 export const COMPOSITOR_MAX_SOURCES = 4;
 /** Levels (shells) across all fields. */
 export const COMPOSITOR_MAX_LEVELS = 8;
 /** Bytes of the uniform block: frame (112) + boxes (4 × 32) + levels (8 × 32). */
 export const COMPOSITOR_UNIFORM_BYTES = 112 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32;
+/** Voxels along each edge of a brick, the unit of empty-space skipping. */
+export const COMPOSITOR_BRICK = 8;
+
+/** The texture a field is copied into: filterable, and writable from a compute pass. */
+export const COMPOSITOR_FIELD_FORMAT: GPUTextureFormat = "rgba16float";
+/** The texture of brick ranges: two texels per brick along x, (lowest, highest) of channels 0 and 1,
+ *  then of 2 and 3. */
+export const COMPOSITOR_BRICK_FORMAT: GPUTextureFormat = "rgba32float";
+
+/** Prepares one box: `toTexture` copies its fields into channels, `brickRange` records its bricks'
+ *  ranges. Channels past `dims.w` are left 0. */
+export const COMPOSITOR_PREPARE_WGSL = /* wgsl */ `\
+@group(0) @binding(0) var<storage, read> src0: array<f32>;
+@group(0) @binding(1) var<storage, read> src1: array<f32>;
+@group(0) @binding(2) var<storage, read> src2: array<f32>;
+@group(0) @binding(3) var<storage, read> src3: array<f32>;
+@group(0) @binding(4) var dst: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(5) var bricks: texture_storage_3d<rgba32float, write>;
+/** Voxels along x, y, z, and how many fields (channels). */
+@group(0) @binding(6) var<uniform> dims: vec4<u32>;
+
+const BRICK = ${COMPOSITOR_BRICK};
+
+fn voxel(i: u32) -> vec4<f32> {
+  var v = vec4<f32>(0.0);
+  v.x = src0[i];
+  if (dims.w > 1u) { v.y = src1[i]; }
+  if (dims.w > 2u) { v.z = src2[i]; }
+  if (dims.w > 3u) { v.w = src3[i]; }
+  return v;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn toTexture(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (all(id < dims.xyz)) {
+    textureStore(dst, id, voxel(id.x + dims.x * (id.y + dims.y * id.z)));
+  }
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn brickRange(@builtin(global_invocation_id) id: vec3<u32>) {
+  let n = vec3<i32>(dims.xyz);
+  let count = (dims.xyz + vec3<u32>(BRICK - 1)) / vec3<u32>(BRICK);
+  if (all(id < count)) {
+    // Interpolating anywhere in the brick reads one voxel beyond it on each side (clamped at the box).
+    let lo = max(vec3<i32>(id) * BRICK - vec3<i32>(1), vec3<i32>(0));
+    let hi = min(vec3<i32>(id) * BRICK + vec3<i32>(BRICK), n - vec3<i32>(1));
+    var low = vec4<f32>(3.4e38);
+    var high = vec4<f32>(-3.4e38);
+    for (var z = lo.z; z <= hi.z; z = z + 1) {
+      for (var y = lo.y; y <= hi.y; y = y + 1) {
+        for (var x = lo.x; x <= hi.x; x = x + 1) {
+          let v = voxel(u32(x + n.x * (y + n.y * z)));
+          low = min(low, v);
+          high = max(high, v);
+        }
+      }
+    }
+    // The texture holds f16: widen by more than its rounding.
+    low = low - abs(low) * 1e-3;
+    high = high + abs(high) * 1e-3;
+    let at = vec3<u32>(id.x * 2u, id.y, id.z);
+    textureStore(bricks, at, vec4<f32>(low.x, high.x, low.y, high.y));
+    textureStore(bricks, at + vec3<u32>(1u, 0u, 0u), vec4<f32>(low.z, high.z, low.w, high.w));
+  }
+}
+`;
 
 export const COMPOSITOR_WGSL = /* wgsl */ `\
 struct Frame {
@@ -26,11 +101,12 @@ struct Frame {
   inverseViewProjection: mat4x4<f32>,
   /** The view's rectangle in framebuffer pixels: x, y, width, height. */
   rect: vec4<f32>,
-  /** Most steps, shading (0 flat, 1 lit), fields, levels. */
+  /** Most steps, shading (0 flat, 1 lit), boxes, levels. */
   march: vec4<f32>,
   /** Framebuffer pixels per pixel marched, along x and y: 1 at full resolution, more for a preview. */
   scale: vec4<f32>,
 };
+/** The box one to four fields share, one per channel of its texture. */
 struct Box {
   /** Low corner, and the voxel's edge. */
   origin: vec4<f32>,
@@ -40,7 +116,7 @@ struct Box {
 struct Level {
   /** Straight (not premultiplied) colour, and opacity. */
   color: vec4<f32>,
-  /** The level, and which field (as f32). */
+  /** The level, its field's box and channel (as f32). */
   at: vec4<f32>,
 };
 struct Uniforms {
@@ -51,15 +127,22 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var opaqueDepth: texture_depth_2d;
-@group(0) @binding(2) var<storage, read> field0: array<f32>;
-@group(0) @binding(3) var<storage, read> field1: array<f32>;
-@group(0) @binding(4) var<storage, read> field2: array<f32>;
-@group(0) @binding(5) var<storage, read> field3: array<f32>;
+@group(0) @binding(2) var box0: texture_3d<f32>;
+@group(0) @binding(3) var box1: texture_3d<f32>;
+@group(0) @binding(4) var box2: texture_3d<f32>;
+@group(0) @binding(5) var box3: texture_3d<f32>;
 // The preview's second pass (upsampleMain) reads what the march drew at the lower resolution.
 @group(0) @binding(6) var preview: texture_2d<f32>;
 @group(0) @binding(7) var previewSampler: sampler;
+@group(0) @binding(8) var bricks0: texture_3d<f32>;
+@group(0) @binding(9) var bricks1: texture_3d<f32>;
+@group(0) @binding(10) var bricks2: texture_3d<f32>;
+@group(0) @binding(11) var bricks3: texture_3d<f32>;
+/** Trilinear, clamped to the edge: the same interpolation between voxel centres as before. */
+@group(0) @binding(12) var fieldSampler: sampler;
 
 const NO_END = 1e30;
+const BRICK = ${COMPOSITOR_BRICK}.0;
 
 @vertex
 fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -67,39 +150,59 @@ fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
   return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn voxel_of(s: u32, i: u32) -> f32 {
-  var v = 0.0;
+/** Box s's fields at p, interpolated between voxel centres; 0 outside the box. */
+fn box_value(s: u32, p: vec3<f32>) -> vec4<f32> {
+  let b = u.boxes[s];
+  let g = (p - b.origin.xyz) / b.origin.w;
+  if (any(g < vec3<f32>(0.0)) || any(g > b.dims.xyz)) {
+    return vec4<f32>(0.0);
+  }
+  let at = g / b.dims.xyz;
+  var v = vec4<f32>(0.0);
   switch s {
-    case 0u: { v = field0[i]; }
-    case 1u: { v = field1[i]; }
-    case 2u: { v = field2[i]; }
-    default: { v = field3[i]; }
+    case 0u: { v = textureSampleLevel(box0, fieldSampler, at, 0.0); }
+    case 1u: { v = textureSampleLevel(box1, fieldSampler, at, 0.0); }
+    case 2u: { v = textureSampleLevel(box2, fieldSampler, at, 0.0); }
+    default: { v = textureSampleLevel(box3, fieldSampler, at, 0.0); }
   }
   return v;
 }
 
-fn voxel_at(s: u32, q: vec3<i32>) -> f32 {
-  let n = vec3<i32>(u.boxes[s].dims.xyz);
-  let c = clamp(q, vec3<i32>(0), n - vec3<i32>(1));
-  return voxel_of(s, u32(c.x + n.x * (c.y + n.y * c.z)));
+/** Texel half of brick b of box s: (lowest, highest) of channels 0 and 1 (half 0), or 2 and 3. */
+fn brick_ranges(s: u32, b: vec3<i32>, half: i32) -> vec4<f32> {
+  let at = vec3<i32>(b.x * 2 + half, b.y, b.z);
+  var r = vec4<f32>(0.0);
+  switch s {
+    case 0u: { r = textureLoad(bricks0, at, 0); }
+    case 1u: { r = textureLoad(bricks1, at, 0); }
+    case 2u: { r = textureLoad(bricks2, at, 0); }
+    default: { r = textureLoad(bricks3, at, 0); }
+  }
+  return r;
 }
 
-/** Field s at p, interpolated between voxel centres; 0 outside its box. */
-fn field_value(s: u32, p: vec3<f32>) -> f32 {
-  let b = u.boxes[s];
-  let g = (p - b.origin.xyz) / b.origin.w;
-  if (any(g < vec3<f32>(0.0)) || any(g > b.dims.xyz)) {
-    return 0.0;
-  }
-  let h = g - vec3<f32>(0.5);
-  let base = floor(h);
-  let f = h - base;
-  let i = vec3<i32>(base);
-  let x00 = mix(voxel_at(s, i), voxel_at(s, i + vec3<i32>(1, 0, 0)), f.x);
-  let x10 = mix(voxel_at(s, i + vec3<i32>(0, 1, 0)), voxel_at(s, i + vec3<i32>(1, 1, 0)), f.x);
-  let x01 = mix(voxel_at(s, i + vec3<i32>(0, 0, 1)), voxel_at(s, i + vec3<i32>(1, 0, 1)), f.x);
-  let x11 = mix(voxel_at(s, i + vec3<i32>(0, 1, 1)), voxel_at(s, i + vec3<i32>(1, 1, 1)), f.x);
-  return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+/** Field (s, c) of per-box samples. Indexed by constants only, so the arrays can stay in registers. */
+fn field_of(v: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, s: u32, c: u32) -> f32 {
+  var box = v[0];
+  if (s == 1u) { box = v[1]; }
+  if (s == 2u) { box = v[2]; }
+  if (s == 3u) { box = v[3]; }
+  return channel(box, c);
+}
+
+/** Picks channel c of v, without indexing a vector by a runtime value. */
+fn channel(v: vec4<f32>, c: u32) -> f32 {
+  return dot(v, vec4<f32>(vec4<u32>(0u, 1u, 2u, 3u) == vec4<u32>(c)));
+}
+
+/** Every box's fields at p (boxes past count left 0). */
+fn sample_boxes(count: u32, p: vec3<f32>) -> array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}> {
+  var v: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
+  v[0] = box_value(0u, p);
+  if (count > 1u) { v[1] = box_value(1u, p); }
+  if (count > 2u) { v[2] = box_value(2u, p); }
+  if (count > 3u) { v[3] = box_value(3u, p); }
+  return v;
 }
 
 fn unproject(ndc: vec2<f32>, z: f32) -> vec3<f32> {
@@ -120,15 +223,74 @@ fn box_span(s: u32, p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
   return vec2<f32>(max(near.x, max(near.y, near.z)), min(far.x, min(far.y, far.z)));
 }
 
-/** Lays one shell, met at p on field s, under what is already in front. */
-fn lay_shell(level: Level, s: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>) {
+/** How far the line may jump from t without meeting a shell, and when to ask again. Where some
+ *  field's brick holds one of its levels: (t, where that brick ends), as the line cannot jump before
+ *  then. Else the nearest point where some box's brick ends (or a box begins), twice. */
+fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
+  let boxes = u32(u.frame.march.z);
+  let levels = u32(u.frame.march.w);
+  let p = p0 + dir * t;
+  var until = NO_END;
+  var held = -1.0;
+  for (var s = 0u; s < boxes; s = s + 1u) {
+    let b = u.boxes[s];
+    let g = (p - b.origin.xyz) / b.origin.w;
+    if (any(g < vec3<f32>(0.0)) || any(g >= b.dims.xyz)) {
+      // Outside its box the field is 0: nothing until the box, if the line is headed into it.
+      let span = box_span(s, p0, dir);
+      if (span.x > t && span.x < span.y) {
+        until = min(until, span.x);
+      }
+      continue;
+    }
+    // Each channel's (lowest, highest); the second texel only for a box of more than two fields.
+    let brick = vec3<i32>(floor(g / BRICK));
+    let first = brick_ranges(s, brick, 0);
+    var second = vec4<f32>(0.0);
+    if (b.dims.w > 2.0) {
+      second = brick_ranges(s, brick, 1);
+    }
+    let low = vec4<f32>(first.x, first.z, second.x, second.z);
+    let high = vec4<f32>(first.y, first.w, second.y, second.w);
+    var holds = false;
+    for (var l = 0u; l < levels; l = l + 1u) {
+      let level = u.levels[l];
+      let c = u32(level.at.z);
+      if (u32(level.at.y) == s && level.at.x >= channel(low, c) && level.at.x <= channel(high, c)) {
+        holds = true;
+      }
+    }
+    // Where the line leaves this brick (the box's face, if that is nearer).
+    let lo = vec3<f32>(brick) * BRICK;
+    let hi = min(lo + vec3<f32>(BRICK), b.dims.xyz);
+    let step = dir / b.origin.w;
+    let flat = abs(step) < vec3<f32>(1e-12);
+    let far = select(lo, hi, step > vec3<f32>(0.0));
+    // Along an axis the line does not move on, it never leaves the brick that way.
+    let out = select((far - g) / select(step, vec3<f32>(1.0), flat), vec3<f32>(NO_END), flat);
+    let leaves = t + min(out.x, min(out.y, out.z));
+    if (holds) {
+      held = max(held, leaves);
+    }
+    until = min(until, leaves);
+  }
+  if (held >= 0.0) {
+    return vec2<f32>(t, held);
+  }
+  return vec2<f32>(until, until);
+}
+
+/** Lays one shell, met at p on its field, under what is already in front. */
+fn lay_shell(level: Level, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>) {
   var shade = 1.0;
   if (u.frame.march.y > 0.0) {
+    let s = u32(level.at.y);
+    let c = u32(level.at.z);
     let h = u.boxes[s].origin.w;
     let slope = vec3<f32>(
-      field_value(s, p + vec3<f32>(h, 0.0, 0.0)) - field_value(s, p - vec3<f32>(h, 0.0, 0.0)),
-      field_value(s, p + vec3<f32>(0.0, h, 0.0)) - field_value(s, p - vec3<f32>(0.0, h, 0.0)),
-      field_value(s, p + vec3<f32>(0.0, 0.0, h)) - field_value(s, p - vec3<f32>(0.0, 0.0, h))
+      channel(box_value(s, p + vec3<f32>(h, 0.0, 0.0)) - box_value(s, p - vec3<f32>(h, 0.0, 0.0)), c),
+      channel(box_value(s, p + vec3<f32>(0.0, h, 0.0)) - box_value(s, p - vec3<f32>(0.0, h, 0.0)), c),
+      channel(box_value(s, p + vec3<f32>(0.0, 0.0, h)) - box_value(s, p - vec3<f32>(0.0, 0.0, h)), c)
     );
     // Lit from the viewer, on whichever side of the shell faces them.
     let facing = select(abs(dot(normalize(slope), dir)), 1.0, dot(slope, slope) < 1e-20);
@@ -140,7 +302,7 @@ fn lay_shell(level: Level, s: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<functi
 }
 
 /** Every level crossed between two samples (before at t, after at t + dt), nearest first. */
-fn lay_crossings(before: array<f32, ${COMPOSITOR_MAX_SOURCES}>, after: array<f32, ${COMPOSITOR_MAX_SOURCES}>, p0: vec3<f32>, dir: vec3<f32>, t: f32, dt: f32, acc: ptr<function, vec4<f32>>) {
+fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, p0: vec3<f32>, dir: vec3<f32>, t: f32, dt: f32, acc: ptr<function, vec4<f32>>) {
   let levels = u32(u.frame.march.w);
   var done = 0u;
   for (var pick = 0u; pick < levels; pick = pick + 1u) {
@@ -149,8 +311,9 @@ fn lay_crossings(before: array<f32, ${COMPOSITOR_MAX_SOURCES}>, after: array<f32
     for (var l = 0u; l < levels; l = l + 1u) {
       let level = u.levels[l];
       let s = u32(level.at.y);
-      let v0 = before[s];
-      let v1 = after[s];
+      let c = u32(level.at.z);
+      let v0 = field_of(before, s, c);
+      let v1 = field_of(after, s, c);
       if ((done & (1u << l)) == 0u && (v0 >= level.at.x) != (v1 >= level.at.x)) {
         let f = clamp((level.at.x - v0) / (v1 - v0), 0.0, 1.0);
         if (f < best) {
@@ -163,8 +326,7 @@ fn lay_crossings(before: array<f32, ${COMPOSITOR_MAX_SOURCES}>, after: array<f32
       break;
     }
     done = done | (1u << which);
-    let level = u.levels[which];
-    lay_shell(level, u32(level.at.y), p0 + dir * (t + best * dt), dir, acc);
+    lay_shell(u.levels[which], p0 + dir * (t + best * dt), dir, acc);
   }
 }
 
@@ -184,11 +346,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     end = dot(unproject(ndc, d * 2.0 - 1.0) - p0, dir);
   }
 
-  let sources = u32(u.frame.march.z);
+  let boxes = u32(u.frame.march.z);
   var enter = NO_END;
   var leave = 0.0;
   var step = NO_END;
-  for (var s = 0u; s < sources; s = s + 1u) {
+  for (var s = 0u; s < boxes; s = s + 1u) {
     let span = box_span(s, p0, dir);
     let a = max(span.x, 0.0);
     let b = min(span.y, end);
@@ -199,33 +361,46 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     }
   }
   var acc = vec4<f32>(0.0);
-  if (enter < leave) {
-    let steps = u32(clamp(ceil((leave - enter) / step), 1.0, u.frame.march.x));
-    let dt = (leave - enter) / f32(steps);
-    // Leaving the last box before the opaque surface: one more step, outside, closes the shells.
-    let extra = select(0u, 1u, leave < end);
-    var before: array<f32, ${COMPOSITOR_MAX_SOURCES}>;
-    // A line that enters from outside every box starts at 0; one that starts inside a box (the
-    // near plane cuts it) starts where it is, and the shells around the viewer are not drawn there.
-    if (enter <= 0.0) {
-      for (var s = 0u; s < sources; s = s + 1u) {
-        before[s] = field_value(s, p0);
+  if (enter >= leave) {
+    return acc;
+  }
+  let maxSteps = u32(u.frame.march.x);
+  let dt = max(step, (leave - enter) / f32(maxSteps));
+  var before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
+  // A line that enters from outside every box starts at 0, and its first step is taken whatever the
+  // bricks say: it crosses the box's face, where a shell may close. One that starts inside a box
+  // (the near plane cuts it) starts where it is, and the shells around the viewer are not drawn there.
+  var must_step = enter > 0.0;
+  if (!must_step) {
+    before = sample_boxes(boxes, p0);
+  }
+  var t = enter;
+  // Until here the line is in a brick that holds a shell, and cannot jump.
+  var held = t;
+  for (var k = 0u; k < maxSteps && t < leave && acc.a <= 0.995; k = k + 1u) {
+    if (!must_step && t >= held) {
+      // Jump to just short of the next brick face; the step after crosses it.
+      let clear = clear_until(p0, dir, t);
+      held = clear.y;
+      let land = min(clear.x, leave) - 0.05 * dt;
+      if (land > t + dt) {
+        t = land;
+        before = sample_boxes(boxes, p0 + dir * t);
+        must_step = true;
+        continue;
       }
     }
-    for (var k = 1u; k <= steps + extra; k = k + 1u) {
-      let t = enter + dt * f32(k);
-      var after: array<f32, ${COMPOSITOR_MAX_SOURCES}>;
-      if (k <= steps) {
-        for (var s = 0u; s < sources; s = s + 1u) {
-          after[s] = field_value(s, p0 + dir * t);
-        }
-      }
-      lay_crossings(before, after, p0, dir, t - dt, dt, &acc);
-      before = after;
-      if (acc.a > 0.995) {
-        break;
-      }
-    }
+    must_step = false;
+    let next = min(t + dt, leave);
+    let after = sample_boxes(boxes, p0 + dir * next);
+    lay_crossings(before, after, p0, dir, t, next - t, &acc);
+    before = after;
+    t = next;
+  }
+  // Leaving the last box before the opaque surface: one more step, outside, closes the shells.
+  if (t >= leave && leave < end && acc.a <= 0.995) {
+    var outside: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
+    lay_crossings(before, outside, p0, dir, leave, dt, &acc);
   }
   return acc;
 }

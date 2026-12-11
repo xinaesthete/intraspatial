@@ -12,7 +12,16 @@
 
 import type { Viewport } from "@deck.gl/core";
 import type { Device, Framebuffer } from "@luma.gl/core";
-import { COMPOSITOR_MAX_LEVELS, COMPOSITOR_MAX_SOURCES, COMPOSITOR_UNIFORM_BYTES, COMPOSITOR_WGSL } from "./compositorWgsl";
+import {
+  COMPOSITOR_BRICK,
+  COMPOSITOR_BRICK_FORMAT,
+  COMPOSITOR_FIELD_FORMAT,
+  COMPOSITOR_MAX_LEVELS,
+  COMPOSITOR_MAX_SOURCES,
+  COMPOSITOR_PREPARE_WGSL,
+  COMPOSITOR_UNIFORM_BYTES,
+  COMPOSITOR_WGSL,
+} from "./compositorWgsl";
 import type { Color } from "./DensityLayer";
 import { type BufferSource, resolveBuffer } from "./handles";
 
@@ -64,6 +73,14 @@ const MIN_RESOLUTION = 0.125;
 /** What a preview is marched into: premultiplied, filterable. */
 const PREVIEW_FORMAT: GPUTextureFormat = "rgba16float";
 
+/** What the march reads for one field: the field as a filtered texture, and its bricks' ranges. */
+interface Prepared {
+  readonly dims: readonly [number, number, number];
+  readonly field: GPUTexture;
+  readonly bricks: GPUTexture;
+  readonly size: GPUBuffer;
+}
+
 /** Bytes between one view's uniforms and the next (WebGPU's offset alignment). */
 const STRIDE = Math.ceil(COMPOSITOR_UNIFORM_BYTES / 256) * 256;
 
@@ -71,16 +88,36 @@ export class VolumeCompositor {
   /** By target format and fragment entry point. */
   private readonly pipelines = new Map<string, GPURenderPipeline>();
   private readonly module: GPUShaderModule;
-  /** Bound in the field slots no source fills. */
-  private readonly empty: GPUBuffer;
+  private readonly toTexture: GPUComputePipeline;
+  private readonly brickRange: GPUComputePipeline;
+  /** Per field slot, kept while its dimensions hold. */
+  private readonly prepared: (Prepared | null)[] = Array.from({ length: COMPOSITOR_MAX_SOURCES }, () => null);
+  /** Bound in the slots no source fills. */
+  private readonly emptyField: GPUTexture;
+  private readonly emptyBricks: GPUTexture;
   private uniforms: GPUBuffer | null = null;
   private previewTexture: GPUTexture | null = null;
+  /** Linear and clamped to the edge, for the fields and for stretching a preview. */
   private readonly sampler: GPUSampler;
 
   constructor(private readonly device: GPUDevice) {
     this.module = device.createShaderModule({ label: "intraspatial:volume-compositor", code: COMPOSITOR_WGSL });
-    this.empty = device.createBuffer({ label: "intraspatial:volume-compositor:empty", size: 16, usage: GPUBufferUsage.STORAGE });
-    this.sampler = device.createSampler({ label: "intraspatial:volume-compositor:preview", magFilter: "linear", minFilter: "linear" });
+    const prepare = device.createShaderModule({ label: "intraspatial:volume-compositor:prepare", code: COMPOSITOR_PREPARE_WGSL });
+    this.toTexture = device.createComputePipeline({
+      label: "intraspatial:volume-compositor:to-texture",
+      layout: "auto",
+      compute: { module: prepare, entryPoint: "toTexture" },
+    });
+    this.brickRange = device.createComputePipeline({
+      label: "intraspatial:volume-compositor:brick-range",
+      layout: "auto",
+      compute: { module: prepare, entryPoint: "brickRange" },
+    });
+    const empty = (label: string, format: GPUTextureFormat) =>
+      device.createTexture({ label, size: [1, 1, 1], dimension: "3d", format, usage: GPUTextureUsage.TEXTURE_BINDING });
+    this.emptyField = empty("intraspatial:volume-compositor:empty-field", COMPOSITOR_FIELD_FORMAT);
+    this.emptyBricks = empty("intraspatial:volume-compositor:empty-bricks", COMPOSITOR_BRICK_FORMAT);
+    this.sampler = device.createSampler({ label: "intraspatial:volume-compositor", magFilter: "linear", minFilter: "linear" });
   }
 
   /** Lays the sources' shells over `target.color`, each line of sight ended by `target.depth`.
@@ -92,8 +129,10 @@ export class VolumeCompositor {
     options: CompositorOptions = {},
   ): void {
     const { device } = this;
-    const usable = usableSources(sources);
-    const levels = usable.flatMap((s, i) => s.levels.map((level) => ({ level, source: i }))).slice(0, COMPOSITOR_MAX_LEVELS);
+    const boxes = shareBoxes(usableSources(sources));
+    const levels = boxes
+      .flatMap((box, b) => box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))))
+      .slice(0, COMPOSITOR_MAX_LEVELS);
     if (levels.length === 0 || views.length === 0) return;
     const resolution = Math.min(1, Math.max(MIN_RESOLUTION, options.resolution ?? 1));
     // Full resolution marches straight onto the target; a preview into a smaller texture first.
@@ -103,13 +142,17 @@ export class VolumeCompositor {
     const uniforms = this.uniformBuffer(views.length);
     const block = new ArrayBuffer(STRIDE * views.length);
     views.forEach((view, i) =>
-      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, scale, usable, levels, options),
+      packUniforms(new Float32Array(block, i * STRIDE, COMPOSITOR_UNIFORM_BYTES / 4), view, scale, boxes, levels, options),
     );
     device.queue.writeBuffer(uniforms, 0, block);
 
-    const fields = Array.from({ length: COMPOSITOR_MAX_SOURCES }, (_, i) => usable[i]?.buffer ?? this.empty);
     const depth = target.depth.createView({ aspect: "depth-only" });
     const encoder = device.createCommandEncoder({ label: "intraspatial:volume-compositor" });
+    const prepared = this.prepare(encoder, boxes);
+    const fieldEntries = prepared.flatMap((p, j): GPUBindGroupEntry[] => [
+      { binding: 2 + j, resource: (p?.field ?? this.emptyField).createView() },
+      { binding: 8 + j, resource: (p?.bricks ?? this.emptyBricks).createView() },
+    ]);
     const pass = encoder.beginRenderPass({
       label: "intraspatial:volume-compositor",
       colorAttachments: [
@@ -132,7 +175,8 @@ export class VolumeCompositor {
           entries: [
             { binding: 0, resource: { buffer: uniforms, offset: i * STRIDE, size: COMPOSITOR_UNIFORM_BYTES } },
             { binding: 1, resource: depth },
-            ...fields.map((buffer, j) => ({ binding: 2 + j, resource: { buffer } })),
+            ...fieldEntries,
+            { binding: 12, resource: this.sampler },
           ],
         }),
       );
@@ -146,7 +190,9 @@ export class VolumeCompositor {
   destroy(): void {
     this.uniforms?.destroy();
     this.previewTexture?.destroy();
-    this.empty.destroy();
+    for (const p of this.prepared) destroyPrepared(p);
+    this.emptyField.destroy();
+    this.emptyBricks.destroy();
   }
 
   private pipeline(format: GPUTextureFormat, entryPoint: "fragmentMain" | "upsampleMain" = "fragmentMain"): GPURenderPipeline {
@@ -175,6 +221,66 @@ export class VolumeCompositor {
       this.pipelines.set(key, pipeline);
     }
     return pipeline;
+  }
+
+  /** Copies each box's fields into the channels of its texture and records its bricks' ranges, in
+   *  `encoder` before the march. Done at every draw: a source's buffer may have been rewritten since
+   *  the last. */
+  private prepare(encoder: GPUCommandEncoder, boxes: readonly SharedBox[]): (Prepared | null)[] {
+    const { device } = this;
+    const pass = encoder.beginComputePass({ label: "intraspatial:volume-compositor:prepare" });
+    const out = this.prepared.map((held, slot) => {
+      const box = boxes[slot];
+      if (!box) return null;
+      const { dims } = box;
+      let p = held;
+      if (!p || p.dims.some((v, i) => v !== dims[i])) {
+        destroyPrepared(p);
+        const texture = (label: string, size: [number, number, number], format: GPUTextureFormat) =>
+          device.createTexture({
+            label: `intraspatial:volume-compositor:${label}`,
+            size,
+            dimension: "3d",
+            format,
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+          });
+        const [bx, by, bz] = bricksOf(dims);
+        p = {
+          dims,
+          field: texture("box", [...dims], COMPOSITOR_FIELD_FORMAT),
+          bricks: texture("bricks", [bx * 2, by, bz], COMPOSITOR_BRICK_FORMAT),
+          size: device.createBuffer({
+            label: "intraspatial:volume-compositor:box-size",
+            size: 16,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        };
+        this.prepared[slot] = p;
+      }
+      device.queue.writeBuffer(p.size, 0, new Uint32Array([...dims, box.fields.length]));
+      // Channels past the box's fields read the first field's buffer, and are not stored.
+      const sourcesEntries = Array.from({ length: COMPOSITOR_MAX_SOURCES }, (_, i) => ({
+        binding: i,
+        resource: { buffer: (box.fields[i] ?? box.fields[0]!).buffer },
+      }));
+      const run = (pipeline: GPUComputePipeline, output: GPUBindGroupEntry, over: readonly number[]) => {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(
+          0,
+          device.createBindGroup({
+            label: "intraspatial:volume-compositor:prepare",
+            layout: pipeline.getBindGroupLayout(0),
+            entries: [...sourcesEntries, output, { binding: 6, resource: { buffer: p.size } }],
+          }),
+        );
+        pass.dispatchWorkgroups(...(over.map((v) => Math.ceil(v / 4)) as [number, number, number]));
+      };
+      run(this.toTexture, { binding: 4, resource: p.field.createView() }, dims);
+      run(this.brickRange, { binding: 5, resource: p.bricks.createView() }, bricksOf(dims));
+      return p;
+    });
+    pass.end();
+    return out;
   }
 
   /** The texture a preview is marched into, kept while the target's size and the resolution hold. */
@@ -234,6 +340,28 @@ export class VolumeCompositor {
 
 type Usable = DenseFieldSource & { readonly buffer: GPUBuffer };
 
+/** Fields with the same box, one per channel of the box's texture. */
+interface SharedBox {
+  readonly dims: readonly [number, number, number];
+  readonly origin: readonly [number, number, number];
+  readonly voxel: number;
+  readonly fields: Usable[];
+}
+
+/** Groups fields by box (dimensions, origin and voxel all equal), in the order they come. */
+function shareBoxes(fields: readonly Usable[]): SharedBox[] {
+  const boxes: SharedBox[] = [];
+  for (const field of fields) {
+    const dims = field.dims.map((v) => Math.floor(v)) as [number, number, number];
+    const same = boxes.find(
+      (b) => b.voxel === field.voxel && b.dims.every((v, i) => v === dims[i]) && b.origin.every((v, i) => v === field.origin[i]),
+    );
+    if (same && same.fields.length < COMPOSITOR_MAX_SOURCES) same.fields.push(field);
+    else boxes.push({ dims, origin: field.origin, voxel: field.voxel, fields: [field] });
+  }
+  return boxes;
+}
+
 /** The sources that can be read: a field at least as long as its dimensions say, a positive voxel. */
 function usableSources(sources: readonly DenseFieldSource[]): Usable[] {
   const out: Usable[] = [];
@@ -251,25 +379,32 @@ function packUniforms(
   out: Float32Array,
   view: CompositorView,
   scale: readonly [number, number],
-  sources: readonly Usable[],
-  levels: readonly { level: CompositorLevel; source: number }[],
+  boxes: readonly SharedBox[],
+  levels: readonly { level: CompositorLevel; box: number; channel: number }[],
   options: CompositorOptions,
 ): void {
   out.set(invert4(view.viewProjectionMatrix), 0);
   out.set(view.rect, 16);
-  out.set([options.maxSteps ?? 1024, options.shading ?? 1, sources.length, levels.length], 20);
+  out.set([options.maxSteps ?? 1024, options.shading ?? 1, boxes.length, levels.length], 20);
   out.set([scale[0], scale[1], 0, 0], 24);
-  sources.forEach((s, i) => {
-    out.set(
-      [s.origin[0], s.origin[1], s.origin[2], s.voxel, Math.floor(s.dims[0]), Math.floor(s.dims[1]), Math.floor(s.dims[2]), 0],
-      28 + i * 8,
-    );
+  boxes.forEach((b, i) => {
+    out.set([b.origin[0], b.origin[1], b.origin[2], b.voxel, b.dims[0], b.dims[1], b.dims[2], b.fields.length], 28 + i * 8);
   });
   const levelsAt = 28 + COMPOSITOR_MAX_SOURCES * 8;
-  levels.forEach(({ level, source }, i) => {
+  levels.forEach(({ level, box, channel }, i) => {
     const [r, g, b, a = 255] = level.color;
-    out.set([r / 255, g / 255, b / 255, a / 255, level.value, source, 0, 0], levelsAt + i * 8);
+    out.set([r / 255, g / 255, b / 255, a / 255, level.value, box, channel, 0], levelsAt + i * 8);
   });
+}
+
+function bricksOf(dims: readonly [number, number, number]): [number, number, number] {
+  return dims.map((v) => Math.ceil(v / COMPOSITOR_BRICK)) as [number, number, number];
+}
+
+function destroyPrepared(p: Prepared | null): void {
+  p?.field.destroy();
+  p?.bricks.destroy();
+  p?.size.destroy();
 }
 
 function clampRect(rect: readonly [number, number, number, number], texture: GPUTexture): [number, number, number, number] | null {

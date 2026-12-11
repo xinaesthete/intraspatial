@@ -94,8 +94,10 @@ The atlas + page table is the common form; a dense grid is the atlas with one br
 | Piece | What it does |
 |---|---|
 | `VolumeCompositor.draw(target, views, sources)` | raw WebGPU, on the fields' own device: one fragment pass per view, scissored to its rectangle, blended (premultiplied) over `target.color`, each line of sight ended by `target.depth` |
-| Sources | up to **4** dense f32 fields (one storage binding each), each with its own box, and up to **8** levels across them, each with a colour and an opacity |
-| March | half a voxel of the finest field crossed. At each step every field is sampled; a level crossed since the last step is a shell, and shells met in one step are taken nearest first. Outside its box a field is 0, so box faces close cut shells. Lit from the viewer, two-sided |
+| Sources | up to **4** dense f32 fields, and up to **8** levels across them, each with a colour and an opacity. Fields with the same box (dimensions, origin, voxel) share it |
+| Prepare (compute, every draw) | each box's fields are copied into the channels of one `rgba16float` 3D texture: one filtered read samples them all. Each 8³ brick's range per channel (lowest, highest, over the voxels it interpolates) goes into an `rgba32float` texture |
+| March | half a voxel of the finest field crossed. At each step every box is sampled; a level crossed since the last step is a shell, and shells met in one step are taken nearest first. Outside its box a field is 0, so box faces close cut shells. Lit from the viewer, two-sided |
+| Skipping | where no level lies in the range of the brick the line is in, in any box, the line jumps to just short of the nearest brick face (or box) and steps across it. Inside a brick that holds a level, it checks again only on leaving that brick |
 | Preview (`resolution` < 1) | the march runs into an `rgba16float` texture at that fraction of the size, each pixel reading deck's depth at the middle of its block. A second pass stretches it (filtered) over the target. Soft, and shells bleed about one preview pixel over opaque edges |
 | `compositeAfterDeck` | for `onAfterRender`: the canvas's colour and depth, deck's viewports and their rectangles (above) |
 | `useVolumeCompositor` (playground) | the compositor per device, and a `deck.redraw` when the sources change (deck cannot see them). From `onInteractionStateChange`: preview at 0.5 while the view moves, then a full frame once it has been still for 200 ms |
@@ -106,17 +108,28 @@ Checked:
   two fields met in order, and a view's rectangle. Breaking the depth cut fails it. The preview at
   0.5 matches the full draw at the centre, keeps the depth cut and its view's rectangle, and covers
   the same total opacity within 5%. Breaking its pixel mapping fails it.
-- **Frame cost** (Dawn; one 1022×1378 view, 3 fields of 160×160×38, 6 levels): about 60 ms at full
-  resolution, 23 ms at 0.5, 12 ms at 0.35. The noise between runs was large.
+- **Skipping and packing:** tests for a shell that leans into an empty neighbouring brick (both
+  sides), a box entered after a jump, the third field of a shared box, and two boxes. Removing the
+  brick apron (either side), landing past the face, ignoring the second range texel, or never
+  holding each fail one. Mutation testing found that a line parallel to an axis never jumped: the
+  brick exit divided by a tiny number came out hugely negative.
+- **Frame cost** (Dawn; one 1022×1378 perspective view, 3 sparse blob fields of 160×160×38 sharing
+  a box, 6 levels; old and new runs interleaved). The gain comes in about equal parts from the
+  textures with skipping, and from packing:
+
+  | | before | now |
+  |---|---|---|
+  | full resolution | 49 ms | 21 ms |
+  | preview at 0.5 | 17 ms | 9 ms |
 - **Camera agreement on the page:** the compositor was drawn over the opaque `IsoSurfaceLayer`s at
   the same field. At 1.02× the level its shells sit hidden inside the opaque surfaces everywhere, and
   at 0.98× they cover them exactly. Before the viewport fix, 1.02× showed a band along every lower
   edge.
 
 Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
-it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out. A full frame costs
-tens of ms: each step reads 8 voxels per field from storage buffers, and empty space is marched like
-any other. The march uses deck's `viewProjectionMatrix` directly, so it is right for views
+it; `IsoSurfaceLayer`'s refinement is not ported). There is no depth out. A full frame still
+costs about 20 ms on that view. Fields are held as f16 in the textures, and filtering weights are
+the GPU's (about 1/256 of a voxel). The march uses deck's `viewProjectionMatrix` directly, so it is right for views
 whose common space is the layers' coordinates (OrbitView, default coordinate system), not for
 geospatial ones.
 
@@ -126,6 +139,6 @@ geospatial ones.
 |---|---|
 | Where the compositor lives | settled: `VolumeCompositor` in `@intraspatial/deck`, driven from `onAfterRender`. Sources are passed per draw, not registered |
 | Camera for the march | settled: deck's `viewProjectionMatrix`, inverted in doubles; agrees with `IsoSurfaceLayer` (phase 1 checks) |
-| Frame cost | measured (above); the preview covers moving the view. Next levers, before phase 3 adds atlas lookups: 3D textures with hardware filtering (one sample instead of 8 loads; `r16float` filters without a feature) and skipping empty space with a coarse occupancy grid |
+| Frame cost | measured (above); the preview covers moving the view. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | deck's picking pass does not see the compositor; picking volumes goes through phase 2's depth |
