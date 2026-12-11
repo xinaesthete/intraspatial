@@ -100,7 +100,8 @@ export interface CompositorPoint {
   readonly position: readonly [number, number, number];
   /** The shell met first: its source (index into the sources drawn) and which of its levels. */
   readonly shell?: { readonly source: number; readonly level: number };
-  /** Where the image's glow, met before any shell, first makes the pixel half opaque: its source. */
+  /** The image's glow, met before any shell: where it first makes the pixel half opaque, or for a
+   *  fainter glow (at least 0.05 opaque), where its light comes from. Its source. */
   readonly cloud?: { readonly source: number };
   // Neither: the point is on a surface deck drew.
 }

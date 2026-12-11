@@ -27,8 +27,15 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useMemo, use
 
 /** How long the view must be still before the full-resolution frame (a wheel zoom stops and starts). */
 const SETTLE_MS = 200;
-/** How far, in CSS pixels, a reading may be from where it is asked for and still answer. */
+/** How far, in CSS pixels, a reading may be from where it is asked for and answer as it is. */
 const NEAR = 2;
+/** Further, up to this, a reading lends its depth: the point is on the line under the pointer. */
+const REACH = 24;
+/** Readings kept since the scene last changed: a drag starts only after the pointer has moved on. */
+const KEPT = 32;
+
+/** What was under the pointer at `pos`, in `viewport`. */
+type Reading = { pos: [number, number]; viewport: Viewport; point: CompositorPoint | null };
 
 export interface VolumeCompositorHandle {
   /** For the Deck's `ref`. */
@@ -41,7 +48,9 @@ export interface VolumeCompositorHandle {
   readonly onPointerMove: (event: PointerEvent<HTMLElement>) => void;
   readonly onPointerLeave: () => void;
   /** The latest reading under the pointer. With `pos` (CSS pixels from the viewport's top left, as
-   *  deck's controllers give it), only if it was taken there. Null: nothing there, or not known. */
+   *  deck's controllers give it), the reading nearest `pos` since the scene last changed: as it is
+   *  if taken within 2 px; within 24, its depth on the line under `pos`. Null: nothing there, or not
+   *  known. */
   readonly pointUnder: (pos?: readonly [number, number]) => CompositorPoint | null;
 }
 
@@ -81,7 +90,8 @@ export function useVolumeCompositor(
 
   // The pointer, the latest reading under it, and one reading at a time (the latest asked for next).
   const hover = useRef<{ viewport: Viewport; pos: [number, number] } | null>(null);
-  const reading = useRef<{ pos: [number, number]; point: CompositorPoint | null } | null>(null);
+  // Newest last.
+  const readings = useRef<Reading[]>([]);
   const queue = useRef({ busy: false, again: false });
   const read = useCallback(() => {
     const q = queue.current;
@@ -98,9 +108,9 @@ export function useVolumeCompositor(
         if (!at) break;
         try {
           const point = await readPointAfterDeck(compositor, at.viewport, at.pos);
-          if (hover.current) reading.current = { pos: at.pos, point };
+          if (hover.current) readings.current = [...readings.current.slice(1 - KEPT), { ...at, point }];
         } catch {
-          reading.current = null;
+          readings.current = [];
         }
       } while (q.again);
       q.busy = false;
@@ -123,13 +133,22 @@ export function useVolumeCompositor(
   );
   const onPointerLeave = useCallback(() => {
     hover.current = null;
-    reading.current = null;
+    readings.current = [];
   }, []);
-  const pointUnder = useCallback((pos?: readonly [number, number]) => {
-    const r = reading.current;
-    if (!r) return null;
-    if (pos && (Math.abs(r.pos[0] - pos[0]) > NEAR || Math.abs(r.pos[1] - pos[1]) > NEAR)) return null;
-    return r.point;
+  const pointUnder = useCallback((pos?: readonly [number, number]): CompositorPoint | null => {
+    const all = readings.current;
+    if (!pos) return all.at(-1)?.point ?? null;
+    let best: Reading | undefined;
+    let away = Infinity;
+    for (const r of all) {
+      const d = Math.max(Math.abs(r.pos[0] - pos[0]), Math.abs(r.pos[1] - pos[1]));
+      if (d < away) [best, away] = [r, d];
+    }
+    if (!best?.point || away > REACH) return null;
+    if (away <= NEAR) return best.point;
+    const z = best.viewport.project([...best.point.position])[2] ?? 0;
+    const [x, y, w] = best.viewport.unproject([pos[0], pos[1], z]);
+    return { ...best.point, position: [x ?? 0, y ?? 0, w ?? 0] };
   }, []);
 
   const onAfterRender = useCallback(
@@ -139,7 +158,8 @@ export function useVolumeCompositor(
       const { sources, options, preview } = latest.current;
       const resolution = moving.current ? preview : (options?.resolution ?? 1);
       compositeAfterDeck(compositor, luma, deck.getViewports(), sources, { ...options, resolution });
-      // The scene under a still pointer may have changed.
+      // The scene may have changed: what was read no longer holds, and under a still pointer is read again.
+      readings.current = [];
       read();
     },
     [compositor, read],

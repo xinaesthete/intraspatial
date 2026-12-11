@@ -430,4 +430,25 @@ describe("VolumeCompositor", () => {
     expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.005);
     field.destroy();
   });
+
+  it("gives a glow that never passes half opaque the point its light comes from", async () => {
+    const device = await getDevice();
+    const atlas = imageAtlas(
+      device,
+      1,
+      everyBrick(1).map((id) => [id, [1]]),
+    );
+    atlas.show(everyBrick(1));
+    let point: CompositorPoint | null = null;
+    // Even glow, sigma 0.25, along the line from z = 1 to -1: 1 - e^-0.5 = 0.39 opaque, its light
+    // from s = ((1 - e^-0.5) / sigma - 2 e^-0.5) / (1 - e^-0.5) = 0.917 in.
+    const bytes = await composite([image(atlas, [{ window: [0, 1], color: [0, 255, 0], opacity: 0.25 }])], 1, [WHOLE], 1, async (c) => {
+      point = await c.readPoint(32.5, 32.5);
+    });
+    atlas.destroy();
+    expect(Math.abs(pixel(bytes, 32, 32)[3]! - Math.round((1 - Math.exp(-0.5)) * 255))).toBeLessThanOrEqual(3);
+    const got = point as CompositorPoint | null;
+    expect(got?.cloud).toEqual({ source: 0 });
+    expect(Math.abs(got!.position[2] - (1 - 0.917))).toBeLessThan(0.01);
+  });
 });

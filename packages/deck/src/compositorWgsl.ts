@@ -177,6 +177,8 @@ struct Uniforms {
 const NO_END = 1e30;
 const BRICK = ${COMPOSITOR_BRICK}.0;
 const CLOUD = ${COMPOSITOR_CLOUD}.0;
+/** The least opacity a glow lays for its pixel to have a point. */
+const FAINT = 0.05;
 
 @vertex
 fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -279,7 +281,7 @@ fn image_value(p: vec3<f32>) -> vec4<f32> {
 /** Lays the image's glow over the stretch dt long that ends at p (sampled there), under what is in
  *  front. Where the pixel first passes half opaque is its point, if no shell came first: found
  *  within the stretch, as if the glow were even along it. */
-fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
+fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, dt: f32, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>, glow: ptr<function, vec4<f32>>) {
   let im = u.image;
   let full = clamp((v - im.low) / max(im.high - im.low, vec4<f32>(1e-12)), vec4<f32>(0.0), vec4<f32>(1.0));
   let sigma = full * im.opacity;
@@ -291,6 +293,8 @@ fn lay_cloud(v: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, dt: f32, acc: ptr<funct
   let a = 1.0 - exp(-total * dt);
   let before = (*acc).a;
   *acc = *acc + (1.0 - before) * vec4<f32>(rgb * a, a);
+  // Where the glow's light comes from, weighted by what each stretch adds: the point of a faint one.
+  *glow = *glow + (1.0 - before) * a * vec4<f32>(p - dir * (0.5 * dt), 1.0);
   if ((*hit).w == 0.0 && (*acc).a >= 0.5) {
     // 1 - (1 - before) * exp(-total * x) = 0.5.
     let x = clamp(log(2.0 * (1.0 - before)) / total, 0.0, dt);
@@ -459,7 +463,8 @@ fn lay_crossings(before: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>, after: arr
 }
 
 /** The colour laid over deck's, and the pixel's point: where the first shell met is, w = 1 + its level;
- *  else where the image's glow first passes half opaque, w = CLOUD; else where deck's opaque surface
+ *  else where the image's glow first passes half opaque, w = CLOUD (one that stays fainter but lays at
+ *  least FAINT: where its light comes from); else where deck's opaque surface
  *  is, w = -1; else 0. Read back for picking and the orbit pivot. */
 struct Out {
   @location(0) color: vec4<f32>,
@@ -514,6 +519,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
     return Out(acc, surface);
   }
   var hit = vec4<f32>(0.0);
+  var glow = vec4<f32>(0.0);
   let maxSteps = u32(u.frame.march.x);
   // The shortest step anywhere on the line: across the face after a jump, and the least any step is.
   let least = (leave - enter) / f32(maxSteps);
@@ -552,7 +558,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
     let after = sample_boxes(boxes, at);
     lay_crossings(before, after, p0, dir, t, next - t, &acc, &hit);
     // The glow of the stretch just stepped, laid after its shells.
-    lay_cloud(image_value(at), at, dir, next - t, &acc, &hit);
+    lay_cloud(image_value(at), at, dir, next - t, &acc, &hit, &glow);
     before = after;
     t = next;
   }
@@ -560,6 +566,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   if (t >= leave && leave < end && acc.a <= 0.995) {
     var outside: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
     lay_crossings(before, outside, p0, dir, leave, dt, &acc, &hit);
+  }
+  // A glow that shows but never makes the pixel half opaque: the point its light comes from.
+  if (hit.w == 0.0 && glow.w >= FAINT) {
+    hit = vec4<f32>(glow.xyz / glow.w, CLOUD);
   }
   return Out(acc, select(hit, surface, hit.w == 0.0));
 }
