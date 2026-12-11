@@ -82,12 +82,16 @@ function withPivot(Base: OrbitStateClass): OrbitStateClass {
 
 type Pickers = { getPivot?: PivotPicker; getAnchor?: PivotPicker };
 type SetPropsArg = Parameters<OrbitController["setProps"]>[0];
+type ControllerEvent = Parameters<OrbitController["handleEvent"]>[0];
 
 /**
  * Use as a view's controller: `controller: { type: PivotOrbitController, getPivot, getAnchor }`.
  * Without them, or when they return null, this is deck's OrbitController.
  */
 export class PivotOrbitController extends OrbitController {
+  /** Where the button went down, during the `panstart` that turns it into a drag. */
+  private pressed: number[] | null = null;
+
   constructor(...args: ConstructorParameters<typeof OrbitController>) {
     super(...args);
     this.ControllerState = withPivot(this.ControllerState);
@@ -105,8 +109,22 @@ export class PivotOrbitController extends OrbitController {
 
   override setProps(props: SetPropsArg & { pickPivot?: PickPivot }): void {
     // Passed on to the state's constructor, as deck passes its own `unproject3D`.
-    props.pickPivot = (pos) => this.pick("getPivot", pos);
+    props.pickPivot = (pos) => this.pick("getPivot", this.pressed ?? pos);
     super.setProps(props);
+  }
+
+  /** deck starts a rotation at `panstart`, which comes once the pointer has moved far enough to be a
+   *  drag, and gives the position there. The pivot is what was under the pointer when the button
+   *  went down: the event's position less the distance moved since. */
+  override handleEvent(event: ControllerEvent): boolean {
+    if (event.type !== "panstart" || !("deltaX" in event)) return super.handleEvent(event);
+    const { x, y } = this.props;
+    this.pressed = [event.offsetCenter.x - event.deltaX - x, event.offsetCenter.y - event.deltaY - y];
+    try {
+      return super.handleEvent(event);
+    } finally {
+      this.pressed = null;
+    }
   }
 }
 

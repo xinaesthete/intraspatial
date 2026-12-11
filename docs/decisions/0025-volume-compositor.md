@@ -141,8 +141,12 @@ Checked:
   half a step), an opaque surface in front of both, nothing in a corner, and a preview's coarser
   pixels. Taking the last shell instead of the first, or a box number for the source, fails it.
 - **On the page:** a click on a green shell names TCIM; on empty space, nothing. Put through deck's
-  viewport, the point read after a turn projects 0.8 px from the pointer. The pivot deck chose stays
-  within about 3 px of its pixel while the view turns.
+  viewport, the point read after a turn projects 0.8 px from the pointer.
+- **Where a turn starts:** deck starts a rotation at `panstart`, once the pointer has moved far
+  enough to be a drag, and at that position. `PivotOrbitController` now picks the pivot where the
+  button went down (the position less the event's `deltaX`/`deltaY`), for molecules as for shells.
+  A unit test drives a `panstart` through it; on the page, the point under the press stayed on its
+  pixel (to 0.3 px) through a 16° turn.
 
 Known limits of phase 1: steps are linear (a line of sight grazing a shell between two steps misses
 it; `IsoSurfaceLayer`'s refinement is not ported). A full frame still
@@ -160,4 +164,3 @@ geospatial ones.
 | Frame cost | measured (above); the preview covers moving the view. Further levers if needed: prepare only when a field changes (it runs every draw, as a source's buffer may be rewritten in place), larger steps inside bricks far from any level |
 | `IsoSurfaceLayer` | stays for one opaque level; phase 1 may make it a compositor source |
 | Pass order with deck picking | settled: deck's picking pass does not see the compositor; picking volumes goes through phase 2's point texture |
-| Where a turn starts | deck starts a rotation where it recognises the drag, not where the button went down, so the pivot is picked a few pixels along the drag (as it already was for molecules). `PivotOrbitController` could pick at the press position instead |
