@@ -95,23 +95,26 @@ export function paramsJSONSchema(params: z.ZodObject): { properties: Record<stri
   };
   const defs = json.$defs ?? {};
   const resolve = (p: ParamJSONSchema, depth = 0): ParamJSONSchema => {
-    const ref = typeof p.$ref === "string" && p.$ref.startsWith("#/$defs/") ? p.$ref.slice("#/$defs/".length) : undefined;
+    // A JSON Pointer token: `~1` is `/` and `~0` is `~`, decoded in that order (RFC 6901).
+    const ref =
+      typeof p.$ref === "string" && p.$ref.startsWith("#/$defs/")
+        ? p.$ref.slice("#/$defs/".length).replaceAll("~1", "/").replaceAll("~0", "~")
+        : undefined;
     if (ref === undefined || !Object.hasOwn(defs, ref) || depth > 8) return p;
     const { $ref: _, ...rest } = p;
     return { ...resolve(defs[ref]!, depth + 1), ...rest };
   };
-  const properties: Record<string, ParamJSONSchema> = {};
-  for (const [name, p] of Object.entries(json.properties ?? {})) properties[name] = resolve(p);
+  // `Object.fromEntries` here and below defines own keys, so a param or port named `__proto__` is
+  // kept as data, where an assignment would set the object's prototype.
+  const properties = Object.fromEntries(Object.entries(json.properties ?? {}).map(([name, p]) => [name, resolve(p)]));
   return { properties, required: json.required ?? [] };
 }
 
 /** Every param's declared default (params without one are left out). */
 export function defaultParamsOf(desc: Pick<OpDescriptor, "params">): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [name, p] of Object.entries(paramsJSONSchema(desc.params).properties)) {
-    if (p.default !== undefined) out[name] = p.default;
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(paramsJSONSchema(desc.params).properties).flatMap(([name, p]) => (p.default === undefined ? [] : [[name, p.default]])),
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -240,9 +243,7 @@ function groupLists<K extends string>(
 
 /** Each input group's member names, in order. Throws as `expandInputs` does. */
 export function groupMembersOf(desc: Pick<OpDescriptor, "name" | "inputs">, inputs: NodeInputs = {}): GroupMembers {
-  const out: Record<string, readonly string[]> = {};
-  for (const [g, members] of groupLists(desc, inputs)) out[g] = members.map((m) => m.member);
-  return out;
+  return Object.fromEntries([...groupLists(desc, inputs)].map(([g, members]) => [g, members.map((m) => m.member)]));
 }
 
 /** The node's concrete input ports: plain ports as declared, each group expanded to one port per
@@ -269,15 +270,15 @@ export function expandInputs<K extends string>(
  *  resolver reads, one level deep. Unwired members and undeclared keys are left out. */
 export function flatInputs(desc: Pick<OpDescriptor, "name" | "inputs">, inputs: NodeInputs): Record<string, NodeInput> {
   const lists = groupLists(desc, inputs);
-  const out: Record<string, NodeInput> = {};
+  const out: [string, NodeInput][] = [];
   for (const d of desc.inputs) {
     if (isPortGroup(d)) {
-      for (const m of lists.get(d.name)!) if (m.input) out[groupPortKey(d.name, m.member)] = m.input;
+      for (const m of lists.get(d.name)!) if (m.input) out.push([groupPortKey(d.name, m.member), m.input]);
     } else if (Object.hasOwn(inputs, d.name)) {
-      out[d.name] = inputs[d.name] as NodeInput;
+      out.push([d.name, inputs[d.name] as NodeInput]);
     }
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 /** What is wrong with a node's `inputs`: required ports with no input, members not yet wired, and

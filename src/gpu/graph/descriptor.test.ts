@@ -190,6 +190,27 @@ describe("review edge cases", () => {
     expect(paramSpecsOf(desc)).toEqual([{ name: "gain", type: "number", default: 1, step: 0.1 }]);
   });
 
+  it("resolve a $defs key with JSON Pointer escapes", () => {
+    const desc = { params: z.object({ gain: z.number().default(1).meta({ id: "a/b~c", step: 0.1 }) }) };
+    expect(paramsJSONSchema(desc.params).properties.gain).toMatchObject({ type: "number", default: 1, step: 0.1 });
+    expect(defaultParamsOf(desc)).toEqual({ gain: 1 });
+  });
+
+  it("keep __proto__ as an own name", () => {
+    const params = z.object({ ["__proto__"]: z.number().default(3) });
+    expect(Object.hasOwn(paramsJSONSchema(params).properties, "__proto__")).toBe(true);
+    expect(Object.hasOwn(defaultParamsOf({ params }), "__proto__")).toBe(true);
+    const lifted = descriptorOf({ ...thresholdOp, descriptor: undefined, params: [{ name: "__proto__", type: "number", default: 3 }] });
+    expect(paramSpecsOf(lifted).map((s) => s.name)).toEqual(["__proto__"]);
+    const desc = defineDescriptor({ ...plain, inputs: [{ name: "__proto__", kind: "grid" }], params: z.object({}) });
+    const inputs = JSON.parse('{"__proto__":{"kind":"node","node":"a"}}') as NodeInputs;
+    expect(inputProblems(desc, inputs)).toEqual([]);
+    expect(Object.hasOwn(flatInputs(desc, inputs), "__proto__")).toBe(true);
+    const grouped = defineDescriptor({ ...plain, inputs: [{ name: "__proto__", kind: "grid", many: {} }], params: z.object({}) });
+    const members = JSON.parse('{"__proto__":[{"member":"m","input":null}]}') as NodeInputs;
+    expect(Object.hasOwn(groupMembersOf(grouped, members), "__proto__")).toBe(true);
+  });
+
   it("keep a large finite bound, drop zod's integer sentinel", () => {
     const desc = { params: z.object({ a: z.number().min(0).max(1e20).default(1), n: z.number().int().default(2) }) };
     expect(paramSpecsOf(desc)).toEqual([

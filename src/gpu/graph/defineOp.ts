@@ -91,7 +91,7 @@ function dropUndefined<T extends object>(o: T): T {
 /** The zod schema a `ParamSpec` declares: its type, bounds, default and meta. Loose, because ops
  *  read params the palette does not surface (an explicit `bbox`). */
 function schemaOfSpecs(specs: readonly ParamSpec[]): z.ZodObject {
-  const shape: Record<string, z.ZodType> = {};
+  const shape: [string, z.ZodType][] = [];
   for (const s of specs) {
     let t: z.ZodType;
     if (s.type === "bool") t = z.boolean();
@@ -104,9 +104,10 @@ function schemaOfSpecs(specs: readonly ParamSpec[]): z.ZodObject {
       t = n;
     }
     const meta = dropUndefined({ help: s.describe, units: s.units, warp: s.warp, delta: s.delta, step: s.step, tags: s.tags });
-    shape[s.name] = (s.default === undefined ? t.optional() : t.default(s.default as never)).meta(meta);
+    shape.push([s.name, (s.default === undefined ? t.optional() : t.default(s.default as never)).meta(meta)]);
   }
-  return z.looseObject(shape);
+  // Own keys, so a param named `__proto__` is kept (as in `./descriptor`).
+  return z.looseObject(Object.fromEntries(shape));
 }
 
 const lifted = new WeakMap<OpType, OpDescriptor<z.ZodObject, Kind>>();
