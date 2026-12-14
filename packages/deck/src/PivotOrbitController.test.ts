@@ -8,16 +8,21 @@ import { anchorUnder, nearestPoint, PivotOrbitController } from "./PivotOrbitCon
 const VIEW = { width: 800, height: 600, target: [0, 0, 0] as [number, number, number], zoom: 4, rotationX: 20, rotationOrbit: 30 };
 const makeViewport = (props: Record<string, unknown>) => new OrbitViewport({ orbitAxis: "Y", fovy: 35, ...props });
 
-/** A controller's state, built the way deck builds it, with the pivot picker in its options. */
-function stateOf(Controller: typeof OrbitController, pivot: number[] | null) {
-  const controller = new Controller({
+/** A controller, with stand-ins for deck's timeline and event manager, which these tests never reach. */
+function controllerOf<C extends typeof OrbitController>(Controller: C): InstanceType<C> {
+  const opts = {
     timeline: { addChannel: () => 0, removeChannel() {}, getTime: () => 0 },
     eventManager: { on() {}, off() {}, watch() {}, unwatch() {} },
     onViewStateChange() {},
     onStateChange() {},
     makeViewport,
-    // A stand-in for deck's timeline and event manager, which a state never touches.
-  } as object as ConstructorParameters<typeof OrbitController>[0]);
+  } as object as ConstructorParameters<typeof OrbitController>[0];
+  return new Controller(opts) as InstanceType<C>;
+}
+
+/** A controller's state, built the way deck builds it, with the pivot picker in its options. */
+function stateOf(Controller: typeof OrbitController, pivot: number[] | null) {
+  const controller = controllerOf(Controller);
   const options = { ...VIEW, makeViewport, pickPivot: () => pivot };
   return new controller.ControllerState(options);
 }
@@ -68,6 +73,56 @@ describe("PivotOrbitController", () => {
       .zoomStart({ pos: [10, 10] })
       .rotateStart({ pos: [10, 10] });
     expect(state.getState()).toMatchObject({ startRotatePivot: point });
+  });
+
+  it("picks the pivot where the button went down, not where deck saw a drag", () => {
+    const asked: number[][] = [];
+    const controller = controllerOf(PivotOrbitController);
+    const getPivot = (pos: [number, number]) => {
+      asked.push(pos);
+      return point;
+    };
+    // As a view's `controller` prop reaches it: the pickers ride along with deck's own props.
+    const props = { ...VIEW, id: "orbit", x: 10, y: 20, getPivot };
+    controller.setProps(props);
+    // deck's panstart: at (310, 220) on the page, 12 px right of and 5 px above the press.
+    const panstart = {
+      type: "panstart",
+      offsetCenter: { x: 310, y: 220 },
+      deltaX: 12,
+      deltaY: -5,
+      srcEvent: {},
+      leftButton: true,
+      stopPropagation() {},
+    };
+    controller.handleEvent(panstart as object as Parameters<typeof controller.handleEvent>[0]);
+    expect(asked).toEqual([[288, 205]]);
+  });
+
+  it("picks where the button went down under a CSS scale too", () => {
+    const asked: number[][] = [];
+    const controller = controllerOf(PivotOrbitController);
+    const getPivot = (pos: [number, number]) => {
+      asked.push(pos);
+      return point;
+    };
+    const props = { ...VIEW, id: "orbit", x: 0, y: 0, getPivot };
+    controller.setProps(props);
+    // A canvas drawn at twice its size: mjolnir halves the position (client 220 → 110) but gives
+    // the distance moved in client pixels (20, so the press was at client 200, i.e. 100).
+    const rootElement = { offsetWidth: 400, offsetHeight: 300, getBoundingClientRect: () => ({ width: 800, height: 600 }) };
+    const panstart = {
+      type: "panstart",
+      offsetCenter: { x: 110, y: 60 },
+      deltaX: 20,
+      deltaY: -10,
+      rootElement,
+      srcEvent: {},
+      leftButton: true,
+      stopPropagation() {},
+    };
+    controller.handleEvent(panstart as object as Parameters<typeof controller.handleEvent>[0]);
+    expect(asked).toEqual([[100, 65]]);
   });
 
   it("forgets the pivot when the drag ends", () => {

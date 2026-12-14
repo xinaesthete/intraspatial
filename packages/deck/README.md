@@ -149,6 +149,45 @@ coexist. A render is synchronous — it writes, encodes and submits before the u
 nothing is left waiting to be submitted when deck finalizes the layer, and it frees its buffers at
 once.
 
+## Volume compositor
+
+Translucent volumes drawn over deck's picture, in one front-to-back march per pixel after deck
+has drawn ([ADR-0025](https://github.com/xinaesthete/intraspatial/blob/main/docs/decisions/0025-volume-compositor.md)).
+Deck's opaque layers (`ParticleLayer`, `TubeLayer`, …) end each line of sight, so volumes are
+hidden behind them and seen in front of them. Translucent deck layers are not merged in.
+
+| Source | Drawn as | At most |
+|---|---|---|
+| `DenseFieldSource`: one f32 per voxel in a `GPUBuffer`, a box and levels | nested shells, each level its own colour and alpha | 4 fields, 8 levels |
+| `ImageVolumeSource`: a multiscale image held in a `BrickAtlas` | glowing, absorbing matter, each channel its own colour, window and opacity | 1 image, 4 channels |
+
+`DeckVolumeCompositor` wires it to one Deck, without a UI framework:
+
+```ts
+const volumes = new DeckVolumeCompositor(device, () => deck);
+const under: PivotPicker = (pos, viewport) => volumes.pointUnder(pos, viewport)?.position.slice() ?? null;
+new Deck({
+  ...,
+  onAfterRender: volumes.onAfterRender,
+  onInteractionStateChange: volumes.onInteractionStateChange,
+  // turn and zoom about what is under the pointer, shells and glow included
+  controller: { type: PivotOrbitController, getPivot: under, getAnchor: under },
+});
+element.addEventListener("pointermove", (e) => volumes.pointerMove(e.clientX, e.clientY));
+element.addEventListener("pointerleave", volumes.pointerLeave);
+volumes.set([{ field, dims, origin, voxel, levels: [{ value: 4, color: [255, 0, 0, 90] }] }]);
+```
+
+`set` asks deck for a frame when the sources change (by identity) or the options do (by value). While
+the view moves the march runs at half resolution, and one full frame follows once it is still.
+`pointUnder` (the first shell, else where the glow is half opaque, else deck's opaque surface) and
+`VolumeCompositor.leftOut` (what the last draw had no room for) are for the host's picking and UI.
+
+Options to `set`: `shading`, `maxSteps`, `resolution`, and `scatter` (with `light`), which lets light through the
+shells as if they were wax: thin parts glow, thick cores and lobes behind others darken.
+
+OrbitView (non-geospatial coordinates) only. `device` is deck's `GPUDevice`, as for the layers.
+
 ## Development
 
 In this workspace, apps resolve `@intraspatial/deck` and `intraspatial` to their `src/` through the

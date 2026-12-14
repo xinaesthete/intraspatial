@@ -4,12 +4,18 @@
 // The molecules of the window are put on the device once. Each gene's field is the same points with
 // a weight per point (1 for that gene's molecules, 0 for the rest), which is also how a density of
 // cell expression would be asked for: cell centres, weighted by a gene's expression.
+//
+// Surfaces are drawn one of two ways: opaque, one `IsoSurfaceLayer` per gene, or translucent, as
+// shells laid over deck's picture by the volume compositor (`useVolumeCompositor`), which can nest
+// several levels per gene and see one gene's surfaces through another's.
 
 import { type Layer, OrbitView, type OrbitViewState } from "@deck.gl/core";
 import DeckGL from "@deck.gl/react";
 import {
   anchorUnder,
   type Color,
+  COMPOSITOR_MAX_LEVELS,
+  type DenseFieldSource,
   IsoSurfaceLayer,
   nearestPoint,
   ParticleLayer,
@@ -20,6 +26,7 @@ import { useCallback, useMemo, useState } from "react";
 import { type PointsTile, pointFraction, type Rect } from "../../../src/datasource/points";
 import { listPointsElements } from "../datasource/pointsTileLoader";
 import { GLOBAL_DEVICE_PROPS, useGlobalDevice } from "../deck/useGlobalDevice";
+import { useVolumeCompositor } from "../deck/useVolumeCompositor";
 import { useSettled } from "../hooks/useAsync";
 import { usePointsSource, usePointsTiles, useSpatialData } from "../hooks/useSpatialData";
 import { StoreInput } from "../modes/PageControls";
@@ -45,6 +52,9 @@ const PICK_MAX = 30_000;
 /** Depth for the third dimension; quality to filter on, where the element has it. */
 const POINTS_OPTIONS = { columns: ["qv"], depth: true };
 const VIEW = new OrbitView({ id: "orbit", orbitAxis: "Z", fovy: 35 });
+/** Translucent shells per gene: at the level, then denser by these factors, each more opaque. */
+const SHELL_FACTORS = [1, 2, 4] as const;
+const SHELL_OPACITY = [0.3, 0.45, 0.65] as const;
 
 interface Cloud {
   readonly n: number;
@@ -112,6 +122,8 @@ function gather(tiles: readonly PointsTile[], window: Rect, qvMin: number, stret
 /** What one gene's level is measured against: its mean density in the window, and the layer the
  *  molecules fill. Null for an empty slot. */
 interface LevelBasis {
+  /** The gene these are for. */
+  readonly code: number;
   /** Molecules per unit volume (per unit area with no depth), unstretched. */
   readonly mean: number;
   /** The layer's real depth; 1 with no depth, so `mean × depth` is per unit area either way. */
@@ -126,6 +138,7 @@ function levelBasis(cloud: Cloud | null, code: number | null | undefined, stretc
   const area = (cloud.window.maxX - cloud.window.minX) * (cloud.window.maxY - cloud.window.minY);
   const depth = cloud.hasDepth ? Math.max(cloud.depth, 1e-6) : 1;
   return {
+    code,
     mean: (cloud.counts.get(code) ?? 0) / (area * depth),
     depth,
     thickness: cloud.hasDepth ? cloud.depth * stretch : 0,
@@ -211,6 +224,10 @@ export function Density3D() {
   const [relative, setRelative] = useState(4);
   const [absolute, setAbsolute] = useState(1);
   const [showDots, setShowDots] = useState(true);
+  const [look, setLook] = useState<"translucent" | "opaque">("translucent");
+  const [shells, setShells] = useState(2);
+  // How far light travels inside a shell, in the field's small cubes; 0: off.
+  const [scatter, setScatter] = useState(6);
 
   const sd = useSpatialData(storeUrl);
   const pointsNames = useMemo(() => (sd.value ? listPointsElements(sd.value) : []), [sd.value]);
@@ -315,24 +332,90 @@ export function Density3D() {
     }
     return new Float32Array(out);
   }, [cloud, categories]);
-  // Turning is about the molecule nearest the pointer. Zoom and pan hold the point under the
-  // pointer itself, at that molecule's depth.
-  const getPivot = useCallback<PivotPicker>(
-    (pos, viewport) => (pickable ? (nearestPoint(pickable, pos, viewport, { maxPixels: 40 })?.position ?? null) : null),
-    [pickable],
-  );
-  const getAnchor = useCallback<PivotPicker>(
-    (pos, viewport) => (pickable ? anchorUnder(pickable, pos, viewport, { maxPixels: 40 }) : null),
-    [pickable],
-  );
-  const controller = useMemo(() => ({ type: PivotOrbitController, getPivot, getAnchor }), [getPivot, getAnchor]);
   const onViewStateChange = useCallback(({ viewState: next }: { viewState: unknown }) => {
     setView((v) => ({ ...v, now: next as OrbitViewState }));
   }, []);
 
-  const layers: Layer[] = [];
   const fields = density.value;
-  if (fields) {
+  // The shells, and which gene slot each source is.
+  const { volumes, volumeSlots } = useMemo((): { volumes: DenseFieldSource[]; volumeSlots: number[] } => {
+    if (!fields || look !== "translucent") return { volumes: [], volumeSlots: [] };
+    const made = fields.fields.flatMap((field, slot) => {
+      if (!field) return [];
+      const [r, g, b] = SLOT_COLOURS[slot]!;
+      const levels = SHELL_FACTORS.slice(0, shells).flatMap((f, i) => {
+        const value = levelOf(fields.tag[slot] ?? null, levelMode === "relative" ? { relative: relative * f } : { absolute: absolute * f });
+        return Number.isFinite(value) ? [{ value, color: [r, g, b, Math.round(SHELL_OPACITY[i]! * 255)] as Color }] : [];
+      });
+      return [{ slot, source: { field, ...fields.box, levels } }];
+    });
+    return { volumes: made.map((m) => m.source), volumeSlots: made.map((m) => m.slot) };
+  }, [fields, look, shells, levelMode, relative, absolute]);
+  const {
+    ref: deckRef,
+    onAfterRender,
+    onInteractionStateChange,
+    onPointerMove,
+    onPointerLeave,
+    pointUnder,
+    readUnder,
+  } = useVolumeCompositor(device, volumes, { scatter });
+  // The compositor draws 8 levels at most, over all genes.
+  const levelsLeftOut = Math.max(0, volumes.reduce((n, v) => n + v.levels.length, 0) - COMPOSITOR_MAX_LEVELS);
+  // Turning is about what is under the pointer: the first translucent shell, else a molecule's
+  // sphere (both read back from the compositor). Where there is neither, the molecule nearest the
+  // pointer. Zoom and pan hold the point under the pointer itself, at the same depth.
+  const getPivot = useCallback<PivotPicker>(
+    (pos, viewport) => {
+      const under = pointUnder(pos, viewport);
+      if (under) return [...under.position];
+      return pickable ? (nearestPoint(pickable, pos, viewport, { maxPixels: 40 })?.position ?? null) : null;
+    },
+    [pickable, pointUnder],
+  );
+  const getAnchor = useCallback<PivotPicker>(
+    (pos, viewport) => {
+      const under = pointUnder(pos, viewport);
+      if (under) return [...under.position];
+      return pickable ? anchorUnder(pickable, pos, viewport, { maxPixels: 40 }) : null;
+    },
+    [pickable, pointUnder],
+  );
+  const controller = useMemo(() => ({ type: PivotOrbitController, getPivot, getAnchor }), [getPivot, getAnchor]);
+  // A click (not a drag) shows what is under it.
+  const [pressedAt, setPressedAt] = useState<[number, number] | null>(null);
+  const [clicked, setClicked] = useState<string | null>(null);
+  const onClick = useCallback(
+    async (event: { clientX: number; clientY: number }) => {
+      if (!pressedAt || Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 4) return;
+      // Read now, from the frame drawn: the pointer's readings may not have caught up.
+      const under = await readUnder(event.clientX, event.clientY);
+      if (!under) {
+        // Opaque surfaces are not marched, so nothing is read there: the molecule nearest the pointer.
+        const deck = deckRef.current?.deck;
+        const viewport = deck?.getViewports()[0];
+        const box = deck?.getCanvas()?.getBoundingClientRect();
+        const near =
+          showDots && pickable && viewport && box
+            ? nearestPoint(pickable, [event.clientX - box.left - viewport.x, event.clientY - box.top - viewport.y], viewport, {
+                maxPixels: 40,
+              })
+            : null;
+        return setClicked(near ? `a molecule at (${near.position.map((v) => v.toFixed(1)).join(", ")})` : "nothing under the pointer");
+      }
+      const at = under.position.map((v) => v.toFixed(1)).join(", ");
+      if (!under.shell) return setClicked(`a molecule or surface at (${at})`);
+      // The gene of the fields drawn (which may still be the last choice while new ones are made).
+      const slot = volumeSlots[under.shell.source];
+      const code = slot === undefined ? undefined : fields?.tag[slot]?.code;
+      const gene = code === undefined ? "?" : (names.get(code) ?? `#${code}`);
+      setClicked(`${gene}'s surface at ${SHELL_FACTORS[under.shell.level]}× the level, at (${at})`);
+    },
+    [pressedAt, readUnder, volumeSlots, fields, names, deckRef, pickable, showDots],
+  );
+
+  const layers: Layer[] = [];
+  if (fields && look === "opaque") {
     const maxSteps = Math.ceil(2 * Math.hypot(...fields.box.dims)) + 8;
     fields.fields.forEach((field, slot) => {
       if (!field) return;
@@ -471,6 +554,35 @@ export function Density3D() {
               onChange={setAbsolute}
             />
           )}
+          <label>
+            Surfaces
+            <select value={look} onChange={(e) => setLook(e.target.value as typeof look)}>
+              <option value="translucent">translucent shells (volume compositor)</option>
+              <option value="opaque">opaque, one per gene</option>
+            </select>
+          </label>
+          {look === "translucent" && (
+            <Range
+              label={scatter > 0 ? `Light through the shells: ${scatter.toFixed(1)} small cubes` : "Light through the shells: off"}
+              value={scatter}
+              min={0}
+              max={24}
+              step={0.5}
+              onChange={setScatter}
+            />
+          )}
+          {look === "translucent" && (
+            <label>
+              Shells per gene
+              <select value={shells} onChange={(e) => setShells(Number(e.target.value))}>
+                {SHELL_FACTORS.map((f, i) => (
+                  <option key={f} value={i + 1}>
+                    {i === 0 ? "1: at the level" : `${i + 1}: also at ${SHELL_FACTORS.slice(1, i + 1).join("× and ")}× the level`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <Range
             label={`Reach of a molecule: ${radius.toFixed(1)} units`}
             value={radius}
@@ -523,7 +635,13 @@ export function Density3D() {
           )}
         </div>
         <div className="views">
-          <div className="deck-canvas">
+          <div
+            className="deck-canvas"
+            onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
+            onPointerDown={(e) => setPressedAt([e.clientX, e.clientY])}
+            onClick={onClick}
+          >
             <DeckGL
               views={VIEW}
               viewState={viewState}
@@ -531,12 +649,17 @@ export function Density3D() {
               controller={controller}
               layers={layers}
               deviceProps={GLOBAL_DEVICE_PROPS}
+              ref={deckRef}
+              onAfterRender={onAfterRender}
+              onInteractionStateChange={onInteractionStateChange}
             />
             <div className="view-status">
               {device ? "WebGPU" : status}
               {cloud && ` · ${fmt(cloud.n)} molecules in the window, ${cloud.depth.toFixed(1)} units deep`}
               {fields && ` · ${fields.box.dims.join("×")} small cubes · density worked out in ${fields.ms.toFixed(0)} ms`}
               {fields && density.pending && " · working out the new density…"}
+              {clicked && ` · clicked: ${clicked}`}
+              {levelsLeftOut > 0 && ` · ${levelsLeftOut} shell${levelsLeftOut > 1 ? "s" : ""} not drawn: 8 at most`}
             </div>
           </div>
           <div className="explainers">
@@ -548,6 +671,12 @@ export function Density3D() {
               cut into small cubes, and in each one the influences of the gene's molecules are added up. That total is high where molecules
               are crowded. The surface is the skin where the total equals the level: inside it the gene is denser than the level, outside it
               sparser. Raising the level shrinks the surfaces onto the most crowded places.
+            </Explain>
+            <Explain title="Light through the shells" math={String.raw`\text{light reaching a point} = e^{-d/\ell}`}>
+              The shells are lit as if they were wax, by a lamp above, to the left and a little behind them. From each point of a shell the
+              drawing looks toward the lamp and measures d, how far that path runs inside the gene's dense places; ℓ is the slider, how far
+              light gets before it is down to about a third. Thin lobes and edges glow, thick cores go dark, and a lobe behind another is in
+              its shadow, so thickness and which shell is in front can be read from the light.
             </Explain>
             <Explain title="The two kinds of level">
               "Times each gene's own average" compares a gene with itself: at 4×, the surface encloses places where that gene is four times
