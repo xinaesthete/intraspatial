@@ -213,9 +213,23 @@ export function parseGroupPortKey(key: string): { group: string; member: string 
   return i < 0 ? undefined : { group: key.slice(0, i), member: key.slice(i + 1) };
 }
 
+/** One group's member list, checked against its declaration: a list (or absent ⇒ empty), a count
+ *  within `min`–`max`, no empty or repeated member name. */
+function checkedMembers(op: string, d: PortGroupDecl, v: NodeInputs[string] | undefined): readonly GroupMember[] {
+  if (v !== undefined && !Array.isArray(v)) throw new Error(`${op}: input "${d.name}" is a group: give a member list`);
+  const members: readonly GroupMember[] = v ?? [];
+  const { min = 0, max = Infinity } = d.many;
+  if (members.length < min || members.length > max) {
+    throw new Error(`${op}: group "${d.name}" has ${members.length} members, wants ${min}–${max}`);
+  }
+  const names = members.map((m) => m.member);
+  if (names.some((m) => !m)) throw new Error(`${op}: group "${d.name}" has an empty member name`);
+  if (new Set(names).size !== names.length) throw new Error(`${op}: group "${d.name}" repeats a member`);
+  return members;
+}
+
 /** Each declared group's member list in `inputs` (empty where absent), checked against the
- *  descriptor. Throws on a list under a plain port, a non-list under a group, a count outside
- *  `min`–`max`, a repeated or empty member name. */
+ *  descriptor. Throws on a list under a plain port, or a group list `checkedMembers` refuses. */
 function groupLists<K extends string>(
   desc: Pick<OpDescriptor<z.ZodObject, K>, "name" | "inputs">,
   inputs: NodeInputs,
@@ -223,20 +237,8 @@ function groupLists<K extends string>(
   const out = new Map<string, readonly GroupMember[]>();
   for (const d of desc.inputs) {
     const v = Object.hasOwn(inputs, d.name) ? inputs[d.name] : undefined;
-    if (!isPortGroup(d)) {
-      if (Array.isArray(v)) throw new Error(`${desc.name}: input "${d.name}" is a port, not a group`);
-      continue;
-    }
-    if (v !== undefined && !Array.isArray(v)) throw new Error(`${desc.name}: input "${d.name}" is a group: give a member list`);
-    const members: readonly GroupMember[] = v ?? [];
-    const { min = 0, max = Infinity } = d.many;
-    if (members.length < min || members.length > max) {
-      throw new Error(`${desc.name}: group "${d.name}" has ${members.length} members, wants ${min}–${max}`);
-    }
-    const names = members.map((m) => m.member);
-    if (names.some((m) => !m)) throw new Error(`${desc.name}: group "${d.name}" has an empty member name`);
-    if (new Set(names).size !== names.length) throw new Error(`${desc.name}: group "${d.name}" repeats a member`);
-    out.set(d.name, members);
+    if (isPortGroup(d)) out.set(d.name, checkedMembers(desc.name, d, v));
+    else if (Array.isArray(v)) throw new Error(`${desc.name}: input "${d.name}" is a port, not a group`);
   }
   return out;
 }

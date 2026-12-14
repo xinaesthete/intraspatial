@@ -88,24 +88,24 @@ function dropUndefined<T extends object>(o: T): T {
   return o;
 }
 
+/** The zod type a `ParamSpec`'s type and bounds declare. */
+function zodTypeOfSpec(s: ParamSpec): z.ZodType {
+  if (s.type === "bool") return z.boolean();
+  if (s.type === "enum") return s.options && s.options.length > 0 ? z.enum(s.options as [string, ...string[]]) : z.string();
+  let n = s.type === "int" ? z.number().int() : z.number();
+  if (s.min !== undefined) n = n.min(s.min);
+  if (s.max !== undefined) n = n.max(s.max);
+  return n;
+}
+
 /** The zod schema a `ParamSpec` declares: its type, bounds, default and meta. Loose, because ops
  *  read params the palette does not surface (an explicit `bbox`). */
 function schemaOfSpecs(specs: readonly ParamSpec[]): z.ZodObject {
-  const shape: [string, z.ZodType][] = [];
-  for (const s of specs) {
-    let t: z.ZodType;
-    if (s.type === "bool") t = z.boolean();
-    else if (s.type === "enum" && s.options && s.options.length > 0) t = z.enum(s.options as [string, ...string[]]);
-    else if (s.type === "enum") t = z.string();
-    else {
-      let n = s.type === "int" ? z.number().int() : z.number();
-      if (s.min !== undefined) n = n.min(s.min);
-      if (s.max !== undefined) n = n.max(s.max);
-      t = n;
-    }
+  const shape = specs.map((s): [string, z.ZodType] => {
+    const t = zodTypeOfSpec(s);
     const meta = dropUndefined({ help: s.describe, units: s.units, warp: s.warp, delta: s.delta, step: s.step, tags: s.tags });
-    shape.push([s.name, (s.default === undefined ? t.optional() : t.default(s.default as never)).meta(meta)]);
-  }
+    return [s.name, (s.default === undefined ? t.optional() : t.default(s.default as never)).meta(meta)];
+  });
   // Own keys, so a param named `__proto__` is kept (as in `./descriptor`).
   return z.looseObject(Object.fromEntries(shape));
 }
