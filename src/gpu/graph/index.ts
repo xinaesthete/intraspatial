@@ -22,14 +22,18 @@ export {
 export type { OpRuntime } from "./defineOp";
 export { defineOp, descriptorOf, paramSpecsOf } from "./defineOp";
 export type {
+  GroupMember,
   GroupMembers,
   HostRef,
   InputDecl,
+  InputNames,
   NodeEdge,
   NodeInput,
+  NodeInputs,
   OpControls,
   OpDescriptor,
   OutputContext,
+  OutputNames,
   ParamControl,
   ParamJSONSchema,
   ParamMeta,
@@ -42,6 +46,8 @@ export {
   defaultParamsOf,
   defineDescriptor,
   expandInputs,
+  flatInputs,
+  groupMembersOf,
   groupPortKey,
   inputProblems,
   isNodeEdge,

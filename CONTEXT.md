@@ -185,7 +185,8 @@ _Avoid_: op spec, op definition.
 
 **Port group**:
 A variable number of input ports of one kind, each named by the user (zonal statistics' channels).
-Its member names are the node's shape, stored apart from params.
+Its members are the node's shape: stored in order, with what feeds each, under the group's name in
+the node's inputs, apart from params.
 _Avoid_: variadic input, dynamic ports.
 
 **Host ref**:

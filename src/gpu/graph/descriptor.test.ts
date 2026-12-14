@@ -7,9 +7,14 @@ import {
   defaultParamsOf,
   defineDescriptor,
   expandInputs,
+  flatInputs,
+  groupMembersOf,
   groupPortKey,
+  type InputNames,
   inputProblems,
+  type NodeInputs,
   outputsOf,
+  type OutputNames,
   paramsJSONSchema,
   parseGroupPortKey,
   portsNamed,
@@ -45,58 +50,93 @@ const zonalStats = defineDescriptor({
   readers: [{ op: "anchorScreen", label: "Show screen", wire: { anchor: "collagen_median" } }],
 });
 
-describe("port groups", () => {
-  const groups = { channels: ["collagen", "Cu"], support: ["tissue"] };
+// A node's inputs with the given channel members, each wired to a raster unless named in `unwired`.
+const raster = { kind: "raster", element: "imc", channel: 3 };
+const withChannels = (channels: string[], unwired: string[] = []): NodeInputs => ({
+  channels: channels.map((member) => ({ member, input: unwired.includes(member) ? null : raster })),
+});
 
-  it("expand to one port per member, keyed group/member", () => {
-    const ports = expandInputs(zonalStats, groups);
+describe("port groups", () => {
+  const inputs: NodeInputs = {
+    regions: { kind: "node", node: "grid" },
+    channels: [
+      { member: "collagen", input: raster },
+      { member: "Cu", input: null },
+    ],
+    support: [{ member: "tissue", input: raster }],
+  };
+
+  it("expand to one port per member, in order, named group/member", () => {
+    const ports = expandInputs(zonalStats, inputs);
     expect(ports.map((p) => p.name)).toEqual(["regions", "frame", "channels/collagen", "channels/Cu", "support/tissue"]);
     expect(ports[2]).toMatchObject({ kind: "raster", label: "collagen", group: "channels" });
+    expect(groupMembersOf(zonalStats, inputs)).toEqual({ channels: ["collagen", "Cu"], support: ["tissue"] });
   });
 
-  it("key a member by its first slash only", () => {
+  it("keep list order, even for integer-like member names", () => {
+    const ports = expandInputs(zonalStats, withChannels(["10", "2", "b", "1"]));
+    expect(ports.filter((p) => p.group === "channels").map((p) => p.label)).toEqual(["10", "2", "b", "1"]);
+  });
+
+  it("flatten to the wired inputs, one per concrete port", () => {
+    expect(flatInputs(zonalStats, inputs)).toEqual({
+      regions: { kind: "node", node: "grid" },
+      "channels/collagen": raster,
+      "support/tissue": raster,
+    });
+  });
+
+  it("name a member by its first slash only", () => {
     expect(parseGroupPortKey(groupPortKey("channels", "a/b"))).toEqual({ group: "channels", member: "a/b" });
     expect(parseGroupPortKey("regions")).toBeUndefined();
   });
 
   it("reject a shape the descriptor forbids", () => {
-    expect(() => expandInputs(zonalStats, { channels: [] })).toThrow(/wants 1/);
-    expect(() => expandInputs(zonalStats, { channels: ["a", "a"] })).toThrow(/repeats/);
-    expect(() => expandInputs(zonalStats, { channels: ["a"], bands: ["b"] })).toThrow(/no input group "bands"/);
+    expect(() => expandInputs(zonalStats, withChannels([]))).toThrow(/wants 1/);
+    expect(() => expandInputs(zonalStats)).toThrow(/wants 1/);
+    expect(() => expandInputs(zonalStats, withChannels(["a", "a"]))).toThrow(/repeats/);
+    expect(() => expandInputs(zonalStats, withChannels([""]))).toThrow(/empty member/);
+    expect(() => expandInputs(zonalStats, { ...withChannels(["a"]), regions: [] })).toThrow(/a port, not a group/);
+    expect(() => expandInputs(zonalStats, { channels: raster })).toThrow(/give a member list/);
   });
 
   it("say which inputs a node lacks or has spare", () => {
-    const raster = { kind: "raster", element: "imc", channel: 3 };
-    const inputs = { regions: { kind: "node", node: "grid" }, "channels/collagen": raster, "channels/Zn": raster };
-    expect(inputProblems(zonalStats, groups, inputs)).toEqual([
-      'missing input "channels/Cu"',
-      'missing input "support/tissue"',
-      'no input port "channels/Zn"',
-    ]);
+    expect(inputProblems(zonalStats, { ...inputs, bands: raster })).toEqual(['missing input "channels/Cu"', 'no input "bands"']);
+    expect(inputProblems(zonalStats, { ...withChannels(["Cu"]), regions: raster })).toEqual([]);
   });
 });
 
 describe("derived outputs", () => {
   it("follow the params and the shape", () => {
-    const outs = outputsOf(zonalStats, { params: { stats: ["median"] }, groups: { channels: ["collagen", "Cu"] } });
+    const outs = outputsOf(zonalStats, { params: { stats: ["median"] }, inputs: withChannels(["collagen", "Cu"]) });
     expect(outs.map((o) => o.name)).toEqual(["collagen_median", "Cu_median"]);
-    // Defaults apply: the params are parsed before derivation.
-    expect(outputsOf(zonalStats, { params: {}, groups: { channels: ["Cu"] } })).toHaveLength(3);
+    // Defaults apply: the params are parsed before derivation. An unwired member still has columns.
+    expect(outputsOf(zonalStats, { params: {}, inputs: withChannels(["Cu"], ["Cu"]) })).toHaveLength(3);
   });
 
   it("let an edge take a column group by name", () => {
-    const outs = outputsOf(zonalStats, { params: {}, groups: { channels: ["collagen", "Cu"] } });
+    const outs = outputsOf(zonalStats, { params: {}, inputs: withChannels(["collagen", "Cu"]) });
     expect(portsNamed(outs, "Cu").map((o) => o.name)).toEqual(["Cu_median", "Cu_iqr", "Cu_supportFraction"]);
     expect(portsNamed(outs, "Cu_iqr").map((o) => o.name)).toEqual(["Cu_iqr"]);
     expect(portsNamed(outs, undefined)).toEqual([]);
   });
 
   it("reject params the schema refuses", () => {
-    expect(() => outputsOf(zonalStats, { params: { stats: ["mode"] }, groups: { channels: ["Cu"] } })).toThrow();
+    expect(() => outputsOf(zonalStats, { params: { stats: ["mode"] }, inputs: withChannels(["Cu"]) })).toThrow();
   });
 
   it("fall back to the declared outputs", () => {
     expect(outputsOf(thresholdOp.descriptor!, { params: {} }).map((o) => o.name)).toEqual(["out"]);
+  });
+});
+
+describe("port names", () => {
+  it("stay literal types", () => {
+    const ins: InputNames<typeof zonalStats>[] = ["regions", "frame", "channels", "support"];
+    const outs: OutputNames<typeof zonalStats>[] = ["table"];
+    // @ts-expect-error not an input of zonalStats
+    const bad: InputNames<typeof zonalStats> = "bands";
+    expect([ins, outs, bad]).toHaveLength(3);
   });
 });
 
@@ -139,8 +179,8 @@ describe("review edge cases", () => {
     const desc = defineDescriptor({ ...plain, inputs: [{ name: "toString", kind: "grid", many: {} }], params: z.object({}) });
     expect(expandInputs(desc)).toEqual([]);
     const req = defineDescriptor({ ...plain, inputs: [{ name: "toString", kind: "grid" }], params: z.object({}) });
-    expect(inputProblems(req, {}, {})).toEqual(['missing input "toString"']);
-    expect(inputProblems(req, {}, { toString: { kind: "node", node: "a" } })).toEqual([]);
+    expect(inputProblems(req, {})).toEqual(['missing input "toString"']);
+    expect(inputProblems(req, { toString: { kind: "node", node: "a" } })).toEqual([]);
   });
 
   it("resolve a param zod moved into $defs", () => {
@@ -185,8 +225,9 @@ describe("defineDescriptor", () => {
     expect(() => defineDescriptor({ ...base, version: 0 })).toThrow(/version/);
     expect(() => defineDescriptor({ ...base, version: 1.5 })).toThrow(/version/);
   });
-  it("keeps / out of port names", () => {
+  it("keeps / out of input names, not output names", () => {
     expect(() => defineDescriptor({ ...base, version: 1, inputs: [{ name: "a/b", kind: "grid" }] })).toThrow(/"\/"/);
+    expect(defineDescriptor({ ...base, version: 1, outputs: [{ name: "a/b", kind: "grid" }] }).outputs).toHaveLength(1);
   });
 });
 

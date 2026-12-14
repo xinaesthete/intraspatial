@@ -136,8 +136,9 @@ export interface PortDecl<K extends string = string> {
 }
 
 /** A variable number of ports of one kind, each named by the user: "channels: any number of
- *  rasters". The members are the node's SHAPE (`GroupMembers`), not a param: adding one is a shape
- *  change, which an inspector offers apart from value edits. */
+ *  rasters". A node stores the members, in order, under the group's name in its `inputs`
+ *  (`GroupMember`). They are the node's SHAPE, not a param: adding one is a shape change, which an
+ *  inspector offers apart from value edits. */
 export interface PortGroupDecl<K extends string = string> {
   name: string;
   kind: K;
@@ -156,50 +157,6 @@ export type InputDecl<K extends string = string> = PortDecl<K> | PortGroupDecl<K
 
 export function isPortGroup<K extends string>(d: InputDecl<K>): d is PortGroupDecl<K> {
   return "many" in d;
-}
-
-/** A node's shape: each input group's member names, in order. */
-export type GroupMembers = Readonly<Record<string, readonly string[]>>;
-
-/** The key a group member's input is stored under: `channels/collagen`. Plain port names and group
- *  names never contain `/`; a member name may, since only the first `/` separates. */
-export function groupPortKey(group: string, member: string): string {
-  return `${group}/${member}`;
-}
-
-export function parseGroupPortKey(key: string): { group: string; member: string } | undefined {
-  const i = key.indexOf("/");
-  return i < 0 ? undefined : { group: key.slice(0, i), member: key.slice(i + 1) };
-}
-
-/** The node's concrete input ports: plain ports as declared, each group expanded to one port per
- *  member (key `group/member`, labelled by the member). Throws on a shape the descriptor forbids. */
-export function expandInputs<K extends string>(
-  desc: Pick<OpDescriptor<z.ZodObject, K>, "name" | "inputs">,
-  groups: GroupMembers = {},
-): PortDecl<K>[] {
-  const declared = new Set(desc.inputs.filter(isPortGroup).map((g) => g.name));
-  for (const g of Object.keys(groups)) {
-    if (!declared.has(g)) throw new Error(`${desc.name}: no input group "${g}"`);
-  }
-  const out: PortDecl<K>[] = [];
-  for (const d of desc.inputs) {
-    if (!isPortGroup(d)) {
-      out.push(d);
-      continue;
-    }
-    const members = Object.hasOwn(groups, d.name) ? groups[d.name]! : [];
-    const { min = 0, max = Infinity } = d.many;
-    if (members.length < min || members.length > max) {
-      throw new Error(`${desc.name}: group "${d.name}" has ${members.length} members, wants ${min}–${max}`);
-    }
-    if (new Set(members).size !== members.length) throw new Error(`${desc.name}: group "${d.name}" repeats a member`);
-    for (const m of members) {
-      if (!m) throw new Error(`${desc.name}: group "${d.name}" has an empty member name`);
-      out.push({ name: groupPortKey(d.name, m), kind: d.kind, label: m, describe: d.describe, group: d.name });
-    }
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -226,21 +183,114 @@ export function isNodeEdge(input: NodeInput): input is NodeEdge {
   return input.kind === "node";
 }
 
-/** What is wrong with a node's `inputs` for its shape: required ports with no input, and keys that
- *  are no port. Empty ⇒ the inputs fit. */
-export function inputProblems(
-  desc: Pick<OpDescriptor, "name" | "inputs">,
-  groups: GroupMembers,
-  inputs: Readonly<Record<string, NodeInput>>,
-): string[] {
-  const ports = expandInputs(desc, groups);
-  const keys = new Set(ports.map((p) => p.name));
-  const problems: string[] = [];
-  for (const p of ports) {
-    if (!p.optional && !Object.hasOwn(inputs, p.name)) problems.push(`missing input "${p.name}"`);
+/** One member of a port group, as a node stores it: its name and what feeds it. `null` ⇒ added but
+ *  not yet wired. */
+export interface GroupMember {
+  member: string;
+  input: NodeInput | null;
+}
+
+/** A node's inputs: a plain port's input under its name, and each port group's members, in order,
+ *  under the group's name. A list keeps the order a group is packed in (a channel axis), which
+ *  object keys would not: integer-like keys iterate first. */
+export type NodeInputs = Readonly<Record<string, NodeInput | readonly GroupMember[]>>;
+
+/** Each input group's member names, in order: the node's SHAPE, read from its `inputs`. */
+export type GroupMembers = Readonly<Record<string, readonly string[]>>;
+
+/** A member's concrete port name, for code that wants one flat name per port (a canvas handle id,
+ *  `expandInputs`, `flatInputs`): `channels/collagen`. Input and group names never contain `/`; a
+ *  member name may, since only the first `/` separates. Never stored. */
+export function groupPortKey(group: string, member: string): string {
+  return `${group}/${member}`;
+}
+
+export function parseGroupPortKey(key: string): { group: string; member: string } | undefined {
+  const i = key.indexOf("/");
+  return i < 0 ? undefined : { group: key.slice(0, i), member: key.slice(i + 1) };
+}
+
+/** Each declared group's member list in `inputs` (empty where absent), checked against the
+ *  descriptor. Throws on a list under a plain port, a non-list under a group, a count outside
+ *  `min`–`max`, a repeated or empty member name. */
+function groupLists<K extends string>(
+  desc: Pick<OpDescriptor<z.ZodObject, K>, "name" | "inputs">,
+  inputs: NodeInputs,
+): Map<string, readonly GroupMember[]> {
+  const out = new Map<string, readonly GroupMember[]>();
+  for (const d of desc.inputs) {
+    const v = Object.hasOwn(inputs, d.name) ? inputs[d.name] : undefined;
+    if (!isPortGroup(d)) {
+      if (Array.isArray(v)) throw new Error(`${desc.name}: input "${d.name}" is a port, not a group`);
+      continue;
+    }
+    if (v !== undefined && !Array.isArray(v)) throw new Error(`${desc.name}: input "${d.name}" is a group: give a member list`);
+    const members: readonly GroupMember[] = v ?? [];
+    const { min = 0, max = Infinity } = d.many;
+    if (members.length < min || members.length > max) {
+      throw new Error(`${desc.name}: group "${d.name}" has ${members.length} members, wants ${min}–${max}`);
+    }
+    const names = members.map((m) => m.member);
+    if (names.some((m) => !m)) throw new Error(`${desc.name}: group "${d.name}" has an empty member name`);
+    if (new Set(names).size !== names.length) throw new Error(`${desc.name}: group "${d.name}" repeats a member`);
+    out.set(d.name, members);
   }
+  return out;
+}
+
+/** Each input group's member names, in order. Throws as `expandInputs` does. */
+export function groupMembersOf(desc: Pick<OpDescriptor, "name" | "inputs">, inputs: NodeInputs = {}): GroupMembers {
+  const out: Record<string, readonly string[]> = {};
+  for (const [g, members] of groupLists(desc, inputs)) out[g] = members.map((m) => m.member);
+  return out;
+}
+
+/** The node's concrete input ports: plain ports as declared, each group expanded to one port per
+ *  member (named `group/member`, labelled by the member). Throws on a shape the descriptor forbids. */
+export function expandInputs<K extends string>(
+  desc: Pick<OpDescriptor<z.ZodObject, K>, "name" | "inputs">,
+  inputs: NodeInputs = {},
+): PortDecl<K>[] {
+  const lists = groupLists(desc, inputs);
+  const out: PortDecl<K>[] = [];
+  for (const d of desc.inputs) {
+    if (!isPortGroup(d)) {
+      out.push(d);
+      continue;
+    }
+    for (const { member } of lists.get(d.name)!) {
+      out.push({ name: groupPortKey(d.name, member), kind: d.kind, label: member, describe: d.describe, group: d.name });
+    }
+  }
+  return out;
+}
+
+/** The wired inputs, one per concrete port (`expandInputs`' names): what an executor or a host
+ *  resolver reads, one level deep. Unwired members and undeclared keys are left out. */
+export function flatInputs(desc: Pick<OpDescriptor, "name" | "inputs">, inputs: NodeInputs): Record<string, NodeInput> {
+  const lists = groupLists(desc, inputs);
+  const out: Record<string, NodeInput> = {};
+  for (const d of desc.inputs) {
+    if (isPortGroup(d)) {
+      for (const m of lists.get(d.name)!) if (m.input) out[groupPortKey(d.name, m.member)] = m.input;
+    } else if (Object.hasOwn(inputs, d.name)) {
+      out[d.name] = inputs[d.name] as NodeInput;
+    }
+  }
+  return out;
+}
+
+/** What is wrong with a node's `inputs`: required ports with no input, members not yet wired, and
+ *  keys that are no input. Empty ⇒ the node can run. Throws on a shape the descriptor forbids. */
+export function inputProblems(desc: Pick<OpDescriptor, "name" | "inputs">, inputs: NodeInputs): string[] {
+  const wired = flatInputs(desc, inputs);
+  const problems: string[] = [];
+  for (const p of expandInputs(desc, inputs)) {
+    if (!p.optional && !Object.hasOwn(wired, p.name)) problems.push(`missing input "${p.name}"`);
+  }
+  const declared = new Set(desc.inputs.map((d) => d.name));
   for (const k of Object.keys(inputs)) {
-    if (!keys.has(k)) problems.push(`no input port "${k}"`);
+    if (!declared.has(k)) problems.push(`no input "${k}"`);
   }
   return problems;
 }
@@ -248,23 +298,28 @@ export function inputProblems(
 // ---------------------------------------------------------------------------------------------
 // Outputs
 
-/** What output derivation sees. `inputs` is keyed by concrete input port (`expandInputs`); `M` is
- *  whatever the host knows about an input before running (its columns, its shape), `undefined`
- *  where it knows nothing yet. */
+/** What output derivation sees: the parsed params, the node's shape (`groupMembersOf`), and `meta`,
+ *  keyed by concrete input port (`expandInputs`). `M` is whatever the host knows about an input
+ *  before running (its columns, its shape), `undefined` where it knows nothing yet. */
 export interface OutputContext<P = Record<string, unknown>, M = unknown> {
   params: P;
   groups: GroupMembers;
-  inputs: Readonly<Record<string, M | undefined>>;
+  meta: Readonly<Record<string, M | undefined>>;
 }
 
-/** The node's outputs: `deriveOutputs` from its parsed params, shape and input metadata, else the
- *  declared `outputs`. Throws when params do not parse, or two outputs share a name or a group's. */
+/** The node's outputs: `deriveOutputs` from its parsed params, its `inputs`' shape and input
+ *  metadata, else the declared `outputs`. Throws when params do not parse, the inputs' shape is
+ *  one the descriptor forbids, or two outputs share a name or a group's. */
 export function outputsOf<P extends z.ZodObject, K extends string, M>(
   desc: OpDescriptor<P, K, M>,
-  ctx: { params: unknown; groups?: GroupMembers; inputs?: Readonly<Record<string, M | undefined>> },
+  ctx: { params: unknown; inputs?: NodeInputs; meta?: Readonly<Record<string, M | undefined>> },
 ): PortDecl<K>[] {
   const outs = desc.deriveOutputs
-    ? desc.deriveOutputs({ params: desc.params.parse(ctx.params ?? {}), groups: ctx.groups ?? {}, inputs: ctx.inputs ?? {} })
+    ? desc.deriveOutputs({
+        params: desc.params.parse(ctx.params ?? {}),
+        groups: groupMembersOf(desc, ctx.inputs),
+        meta: ctx.meta ?? {},
+      })
     : [...desc.outputs];
   const names = new Set<string>();
   for (const o of outs) {
@@ -335,7 +390,13 @@ export function controlsOf<K extends string>(desc: OpDescriptor<z.ZodObject, K>)
 // ---------------------------------------------------------------------------------------------
 // The descriptor
 
-export interface OpDescriptor<P extends z.ZodObject = z.ZodObject, K extends string = string, M = unknown> {
+export interface OpDescriptor<
+  P extends z.ZodObject = z.ZodObject,
+  K extends string = string,
+  M = unknown,
+  I extends readonly InputDecl<K>[] = readonly InputDecl<K>[],
+  O extends readonly PortDecl<K>[] = readonly PortDecl<K>[],
+> {
   /** Registry key: what a node's `op` names. */
   name: string;
   /** An integer from 1, bumped when the same params and inputs would give a different result. */
@@ -346,9 +407,9 @@ export interface OpDescriptor<P extends z.ZodObject = z.ZodObject, K extends str
   /** Absent ⇒ `OTHER_CATEGORY`. `OP_CATEGORIES` lists the recommended ones. */
   category?: string;
   help?: OpHelp;
-  inputs: readonly InputDecl<K>[];
+  inputs: I;
   /** The outputs as declared: what a palette shows before any node exists. */
-  outputs: readonly PortDecl<K>[];
+  outputs: O;
   params: P;
   /** The outputs of one node, when they follow from its params, shape or inputs (zonal statistics'
    *  columns follow from its channels and chosen statistics). Pure and cheap: a host calls it on
@@ -357,14 +418,35 @@ export interface OpDescriptor<P extends z.ZodObject = z.ZodObject, K extends str
   readers?: readonly ReaderAction[];
 }
 
-/** Check and return a descriptor. Generic, so `deriveOutputs` sees the params' parsed type. */
-export function defineDescriptor<P extends z.ZodObject, K extends string, M = unknown>(desc: OpDescriptor<P, K, M>): OpDescriptor<P, K, M> {
+/** The input names (plain ports and groups) of a descriptor made by `defineDescriptor`, as literals. */
+export type InputNames<D> = D extends { inputs: readonly (infer T)[] } ? (T extends { name: infer N } ? N : never) : never;
+
+/** The declared output names of a descriptor made by `defineDescriptor`, as literals. */
+export type OutputNames<D> = D extends { outputs: readonly (infer T)[] } ? (T extends { name: infer N } ? N : never) : never;
+
+/** Check and return a descriptor. Generic, so `deriveOutputs` sees the params' parsed type, and
+ *  `const`, so port names stay literal types (`InputNames`, `OutputNames`) for a typed builder. */
+export function defineDescriptor<
+  P extends z.ZodObject,
+  K extends string,
+  M = unknown,
+  const I extends readonly InputDecl<K>[] = readonly InputDecl<K>[],
+  const O extends readonly PortDecl<K>[] = readonly PortDecl<K>[],
+>(
+  // The intersection gives `K` an inference site of its own: `I` and `O` take the literals whole.
+  desc: OpDescriptor<P, K, M, I, O> & { inputs: readonly InputDecl<K>[]; outputs: readonly PortDecl<K>[] },
+): OpDescriptor<P, K, M, I, O> {
   if (!Number.isInteger(desc.version) || desc.version < 1)
     throw new Error(`${desc.name}: version must be an integer ≥ 1, got ${desc.version}`);
-  for (const list of [desc.inputs, desc.outputs] as const) {
+  // Inputs keep `/` out because a member's concrete port name (`groupPortKey`) puts it after the
+  // group's; outputs only need unique names.
+  for (const [list, noSlash] of [
+    [desc.inputs, true],
+    [desc.outputs, false],
+  ] as const) {
     const seen = new Set<string>();
     for (const p of list) {
-      if (p.name.includes("/")) throw new Error(`${desc.name}: port name "${p.name}" contains "/"`);
+      if (noSlash && p.name.includes("/")) throw new Error(`${desc.name}: input name "${p.name}" contains "/"`);
       if (seen.has(p.name)) throw new Error(`${desc.name}: two ports named "${p.name}"`);
       seen.add(p.name);
     }
