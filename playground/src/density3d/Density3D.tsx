@@ -396,7 +396,7 @@ export function Density3D() {
         const viewport = deck?.getViewports()[0];
         const box = deck?.getCanvas()?.getBoundingClientRect();
         const near =
-          pickable && viewport && box
+          showDots && pickable && viewport && box
             ? nearestPoint(pickable, [event.clientX - box.left - viewport.x, event.clientY - box.top - viewport.y], viewport, {
                 maxPixels: 40,
               })
@@ -411,7 +411,7 @@ export function Density3D() {
       const gene = code === undefined ? "?" : (names.get(code) ?? `#${code}`);
       setClicked(`${gene}'s surface at ${SHELL_FACTORS[under.shell.level]}× the level, at (${at})`);
     },
-    [pressedAt, readUnder, volumeSlots, fields, names, deckRef, pickable],
+    [pressedAt, readUnder, volumeSlots, fields, names, deckRef, pickable, showDots],
   );
 
   const layers: Layer[] = [];

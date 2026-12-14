@@ -167,6 +167,16 @@ describe("VolumeCompositor", () => {
     field.destroy();
   });
 
+  it("draws nothing beyond the view's far plane", async () => {
+    const device = await getDevice();
+    const field = await radialField(device);
+    const at = (z: number): DenseFieldSource => ({ ...source(field, [{ value: 0.5, color: RED }]), origin: [-1, -1, z] });
+    // ORTHO's far plane is at z = -2: a box over z -5..-3 is past it, one over -1..1 inside.
+    expect(pixel(await composite([at(-5)]), SIZE / 2, SIZE / 2)).toEqual([0, 0, 0, 0]);
+    expect(pixel(await composite([at(-1)]), SIZE / 2, SIZE / 2)[3]).toBeGreaterThan(0);
+    field.destroy();
+  });
+
   it("ends each line of sight at deck's depth", async () => {
     const device = await getDevice();
     const field = await radialField(device);

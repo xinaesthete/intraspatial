@@ -3,9 +3,9 @@
 //
 // The store's chunks are larger than the atlas's bricks (Punch1: 512×512×32 against 64×64×32), so a
 // chunk is decoded once per channel and cut into bricks; the last few decoded chunks are kept for
-// the bricks next to the one asked for. Selection is the datasource's `selectWithinBudget` over a
-// copy of the image's multiscale whose chunks are the bricks, with the atlas's free slots as the
-// budget. The coarsest level is always asked for, so there is always something to draw.
+// the bricks next to the one asked for. Selection is the datasource's `select` over a copy of the
+// image's multiscale whose chunks are the bricks, coarsened until its bricks fit the atlas's free
+// slots. The coarsest level is always asked for, so there is always something to draw.
 
 import type { Viewport } from "@deck.gl/core";
 import { BrickAtlas, type BrickId } from "@intraspatial/deck";
@@ -18,7 +18,9 @@ import {
   chunkKey,
   hostSamples,
   type Multiscale,
-  selectWithinBudget,
+  type Result,
+  type Selection,
+  select,
   type Tile,
   worldFromArrayOf,
 } from "../../../src/datasource";
@@ -55,6 +57,9 @@ export class ImageBricks {
   private readonly per: [number, number, number];
   private readonly budget: number;
   private shown = "";
+  private requests: { key: string; id: BrickId; priority: number }[] = [];
+  /** A brick of `requests` found the atlas full. */
+  private turnedAway = false;
   private picked: Omit<BrickStatus, "loading" | "queued"> = { shown: 0, finest: null, over: false };
 
   constructor(
@@ -82,11 +87,7 @@ export class ImageBricks {
           `ImageBricks: level ${level} is ${dims.join("×")}, not level 0 (${store.voxelDims0.join("×")}) halved ${level} times`,
         );
     }
-    // Every brick takes a whole slot, edge bricks too: the selector is told each level is whole
-    // bricks, so its byte count is slots.
-    const whole = (d: readonly number[]) => d.map((v, i) => Math.ceil(v / BRICK[i]!) * BRICK[i]!) as [number, number, number];
-    const levelDims = Array.from({ length: store.levelCount }, (_, level) => whole(levelVoxelDims(store, level)));
-    this.ms = { ...store, voxelDims0: levelDims[0]!, levelDims, chunkShape: BRICK, dtype: "f32", element: { kind: "scalar" } };
+    this.ms = { ...store, chunkShape: BRICK, dtype: "f32", element: { kind: "scalar" } };
     this.atlas = new BrickAtlas(device, {
       dims: store.voxelDims0,
       levels: store.levelCount,
@@ -100,8 +101,8 @@ export class ImageBricks {
     const coarsest = store.levelCount - 1;
     const [nx, ny, nz] = chunkCounts(this.ms, coarsest);
     for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) this.floor.push({ level: coarsest, x, y, z });
-    // select counts a brick's voxels at 4 bytes each; what the floor does not hold is the budget.
-    this.budget = (SLOTS[0] * SLOTS[1] * SLOTS[2] - this.floor.length) * BRICK[0] * BRICK[1] * BRICK[2] * 4;
+    // Every brick takes a whole slot, edge bricks too: the budget is slots, less the floor's.
+    this.budget = SLOTS[0] * SLOTS[1] * SLOTS[2] - this.floor.length;
     this.scheduler = new LoadScheduler(
       6,
       (id) => this.load(id),
@@ -112,7 +113,7 @@ export class ImageBricks {
   /** Asks for the bricks `viewport` needs at detail `q` (1: about a voxel per pixel). True when the
    *  set shown changed; only then is the atlas told, as that rebuilds its page table. */
   update(viewport: Viewport, q: number): boolean {
-    const picked = selectWithinBudget(this.ms, cameraOf(viewport), this.budget, { q });
+    const picked = selectInSlots(this.ms, cameraOf(viewport), this.budget, q);
     const ids = picked.ok ? picked.value.chunks.map((c) => c.id) : this.floor;
     const shown = ids.map(chunkKey).join(",");
     if (shown === this.shown) return false;
@@ -121,6 +122,8 @@ export class ImageBricks {
     const priority = new Map(picked.ok ? picked.value.chunks.map((c) => [chunkKey(c.id), c.nearestDepth]) : []);
     const requests = [...ids, ...this.floor].map((id) => ({ key: chunkKey(id), id, priority: priority.get(chunkKey(id)) ?? -1 }));
     this.wanted = new Set(requests.map((r) => r.key));
+    this.requests = requests;
+    this.turnedAway = false;
     this.scheduler.reconcile(requests);
     this.picked = { shown: ids.length, finest: ids.length ? Math.min(...ids.map((id) => id.level)) : null, over: !picked.ok };
     return true;
@@ -163,9 +166,17 @@ export class ImageBricks {
         const to = (z * ey + y) * ex;
         for (let x = 0; x < ex; x++) for (let c = 0; c < n; c++) data[(to + x) * n + c] = samples[c]![from + x]!;
       }
-    if (this.atlas.put(id, data, [ex, ey, ez])) this.onArrive();
-    // The atlas was full of bricks in use: forget the set shown, so the next update asks again.
-    else this.shown = "";
+    if (!this.atlas.put(id, data, [ex, ey, ez])) {
+      // Every slot holds a brick drawn now (an ancestor standing in for missing bricks, say).
+      this.turnedAway = true;
+      return;
+    }
+    this.onArrive();
+    // A brick arriving may free its stand-in's slot: ask again for those turned away.
+    if (this.turnedAway) {
+      this.turnedAway = false;
+      this.scheduler.reconcile(this.requests);
+    }
   }
 
   /** A decoded store chunk of one channel, kept while among the last few asked for. */
@@ -214,4 +225,14 @@ function cameraOf(viewport: Viewport): Camera {
     far: length(sub(far, eye)),
     viewportHeightPx: viewport.height,
   };
+}
+
+/** The finest selection whose bricks fit `slots`, coarsening everything a level at a time (as
+ *  `selectWithinBudget` does for bytes); an error when even the coarsest does not. */
+function selectInSlots(ms: Multiscale, cam: Camera, slots: number, q: number): Result<Selection> {
+  for (let minLevel = 0; minLevel < ms.levelCount; minLevel++) {
+    const picked = select(ms, cam, { q, minLevel });
+    if (picked.chunks.length <= slots) return { ok: true, value: picked };
+  }
+  return { ok: false, error: "out of memory" };
 }

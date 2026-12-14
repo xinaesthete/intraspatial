@@ -170,8 +170,11 @@ export class DeckVolumeCompositor {
     const canvas = deck?.getCanvas();
     if (!deck || !canvas) return null;
     const box = canvas.getBoundingClientRect();
-    const x = clientX - box.left;
-    const y = clientY - box.top;
+    // Drawn size over laid-out size: 1 unless a CSS transform scales the canvas.
+    const sx = canvas.offsetWidth > 0 ? box.width / canvas.offsetWidth || 1 : 1;
+    const sy = canvas.offsetHeight > 0 ? box.height / canvas.offsetHeight || 1 : 1;
+    const x = (clientX - box.left) / sx;
+    const y = (clientY - box.top) / sy;
     const viewport = deck.getViewports().find((v) => v.containsPixel({ x, y }));
     return viewport ? { viewport, pos: [x - viewport.x, y - viewport.y] } : null;
   }
@@ -187,7 +190,12 @@ export class DeckVolumeCompositor {
       do {
         this.again = false;
         const at = this.hover && this.resolve(this.hover.clientX, this.hover.clientY);
-        if (!at) break;
+        if (!at) {
+          // Off every view: what was read there no longer answers for the pointer.
+          this.generation++;
+          this.readings = [];
+          break;
+        }
         const generation = this.generation;
         try {
           const point = await readPointAfterDeck(this.compositor, at.viewport, at.pos);

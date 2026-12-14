@@ -530,7 +530,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   let dir = normalize(unproject(ndc, 0.0) - p0);
   // Deck's depth is WebGL's clip z mapped to 0..1. Where something opaque was drawn, the line ends.
   let d = textureLoad(opaqueDepth, vec2<i32>(px), 0);
-  var end = NO_END;
+  // Else at the far plane, as deck clips what it draws (unless the projection has none).
+  let far = u.frame.inverseViewProjection * vec4<f32>(ndc, 1.0, 1.0);
+  let farT = dot(far.xyz / far.w - p0, dir);
+  var end = select(NO_END, farT, far.w > 0.0 && farT > 0.0 && farT < NO_END);
   var surface = vec4<f32>(0.0);
   if (d < 1.0) {
     let q = unproject(ndc, d * 2.0 - 1.0);

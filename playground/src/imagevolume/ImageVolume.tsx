@@ -99,6 +99,7 @@ export function ImageVolume() {
       made = new ImageBricks(device, all, redraw);
       setLoading("sampling each channel's range, and making the field…");
       const ranges = await Promise.all(all.map((v) => v.autoRange()));
+      if (!live) return;
       const making = imageField(device, all[all.length - 1]!, made.origin, made.voxel);
       fieldMade = making;
       const field = await making;
