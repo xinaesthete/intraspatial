@@ -5,7 +5,7 @@
 //   `ParamSpec[]`. A host that lists intraspatial's ops reads descriptors only.
 // Runtime-free like `./descriptor`: zod is the only value import.
 import { z } from "zod";
-import { defaultParamsOf, type OpDescriptor, paramsJSONSchema } from "./descriptor";
+import { defaultParamsOf, type OpDescriptor, type ParamJSONSchema, paramsJSONSchema } from "./descriptor";
 import type { ShapeKind } from "./handle";
 import type { OpType, Params, ParamSpec } from "./op";
 
@@ -47,8 +47,22 @@ export function defineOp<P extends z.ZodObject>(desc: OpDescriptor<P, Kind>, run
 const bound = (v: number | undefined, int: boolean): number | undefined =>
   int && v !== undefined && Math.abs(v) === Number.MAX_SAFE_INTEGER ? undefined : v;
 
+/** A numeric param's inclusive range. An integer's exclusive bound becomes the nearest integer
+ *  inside it; a continuous param with one ⇒ `undefined`, since a `ParamSpec` has no open bound. */
+function inclusiveRange(p: ParamJSONSchema, int: boolean): { min?: number; max?: number } | undefined {
+  const { exclusiveMinimum: xlo, exclusiveMaximum: xhi } = p;
+  if (!int && (xlo !== undefined || xhi !== undefined)) return undefined;
+  const lo = bound(p.minimum, int);
+  const hi = bound(p.maximum, int);
+  return {
+    min: xlo === undefined ? lo : Math.max(lo ?? -Infinity, Math.floor(xlo) + 1),
+    max: xhi === undefined ? hi : Math.min(hi ?? Infinity, Math.ceil(xhi) - 1),
+  };
+}
+
 /** The `ParamSpec[]` a descriptor's params imply. A param no `ParamType` holds (a string, an array,
- *  a record) is left out: a UI reads it from `paramsJSONSchema` instead. */
+ *  a record, a continuous number with an open bound) is left out: a UI reads it from
+ *  `paramsJSONSchema` instead. */
 export function paramSpecsOf(desc: Pick<OpDescriptor, "params">): ParamSpec[] {
   const out: ParamSpec[] = [];
   for (const [name, p] of Object.entries(paramsJSONSchema(desc.params).properties)) {
@@ -64,13 +78,9 @@ export function paramSpecsOf(desc: Pick<OpDescriptor, "params">): ParamSpec[] {
     let spec: ParamSpec;
     if (p.type === "number" || p.type === "integer") {
       const int = p.type === "integer";
-      spec = {
-        ...common,
-        type: int ? "int" : "number",
-        min: bound(p.minimum ?? p.exclusiveMinimum, int),
-        max: bound(p.maximum ?? p.exclusiveMaximum, int),
-        step: p.step,
-      };
+      const range = inclusiveRange(p, int);
+      if (!range) continue;
+      spec = { ...common, type: int ? "int" : "number", ...range, step: p.step };
     } else if (p.type === "boolean") {
       spec = { ...common, type: "bool" };
     } else if (p.type === "string" && Array.isArray(p.enum)) {

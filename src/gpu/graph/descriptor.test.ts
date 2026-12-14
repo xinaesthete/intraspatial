@@ -211,6 +211,26 @@ describe("review edge cases", () => {
     expect(Object.hasOwn(groupMembersOf(grouped, members), "__proto__")).toBe(true);
   });
 
+  it("turn an integer's exclusive bound inclusive, and leave out an open continuous range", () => {
+    const params = z.object({
+      n: z.number().int().gt(0).lt(10).default(1),
+      m: z.number().int().gte(3).gt(0.5).default(3),
+      x: z.number().gt(0).default(1),
+    });
+    expect(paramSpecsOf({ params })).toEqual([
+      { name: "n", type: "int", default: 1, min: 1, max: 9 },
+      { name: "m", type: "int", default: 3, min: 3 },
+    ]);
+  });
+
+  it("take defaults from zod, keeping their runtime type", () => {
+    const at = new Date("2026-01-01T00:00:00Z");
+    const params = z.object({ at: z.date().default(at), n: z.number(), o: z.number().optional() });
+    const d = defaultParamsOf({ params });
+    expect(d).toEqual({ at });
+    expect(d.at).toBeInstanceOf(Date);
+  });
+
   it("keep a large finite bound, drop zod's integer sentinel", () => {
     const desc = { params: z.object({ a: z.number().min(0).max(1e20).default(1), n: z.number().int().default(2) }) };
     expect(paramSpecsOf(desc)).toEqual([

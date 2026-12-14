@@ -110,10 +110,14 @@ export function paramsJSONSchema(params: z.ZodObject): { properties: Record<stri
   return { properties, required: json.required ?? [] };
 }
 
-/** Every param's declared default (params without one are left out). */
+/** Every param's default, as zod gives it for an absent value: a fresh copy, of its runtime type
+ *  (a `Date` stays a `Date`, where the JSON form holds a string). Params without one are left out. */
 export function defaultParamsOf(desc: Pick<OpDescriptor, "params">): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(paramsJSONSchema(desc.params).properties).flatMap(([name, p]) => (p.default === undefined ? [] : [[name, p.default]])),
+    Object.entries(desc.params.shape).flatMap(([name, t]) => {
+      const r = t.safeParse(undefined);
+      return r.success && r.data !== undefined ? [[name, r.data]] : [];
+    }),
   );
 }
 
