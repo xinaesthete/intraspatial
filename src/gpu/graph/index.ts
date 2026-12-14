@@ -19,6 +19,46 @@ export {
   simStateBytes,
   simStateValue,
 } from "./executor";
+export type { OpRuntime } from "./defineOp";
+export { defineOp, descriptorOf, paramSpecsOf } from "./defineOp";
+export type {
+  GroupMember,
+  GroupMembers,
+  HostRef,
+  InputDecl,
+  InputNames,
+  NodeEdge,
+  NodeInput,
+  NodeInputs,
+  OpControls,
+  OpDescriptor,
+  OutputContext,
+  OutputNames,
+  ParamControl,
+  ParamJSONSchema,
+  ParamMeta,
+  PortDecl,
+  PortGroupDecl,
+  ReaderAction,
+} from "./descriptor";
+export {
+  controlsOf,
+  defaultParamsOf,
+  defineDescriptor,
+  expandInputs,
+  flatInputs,
+  groupMembersOf,
+  groupPortKey,
+  inputProblems,
+  isNodeEdge,
+  isPortGroup,
+  OP_CATEGORIES,
+  OTHER_CATEGORY,
+  outputsOf,
+  paramsJSONSchema,
+  parseGroupPortKey,
+  portsNamed,
+} from "./descriptor";
 export type { DelayHandle, EdgeRef, FeedbackHandle, GraphNode } from "./graph";
 export { Graph } from "./graph";
 export type { Basis, Dtype, ElementType, FieldValue, GpuField, LeaseToken, NodeId, ResidentBuffer, Shape, ShapeKind } from "./handle";

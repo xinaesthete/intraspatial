@@ -9,12 +9,15 @@
 // 1/(1+exp(-(x-t)*softness)) — a smooth ("fuzzy") threshold, the windowing move
 // applied to thresholding.
 import tgpu from "typegpu";
+import { z } from "zod";
 import * as d from "typegpu/data";
 import * as std from "typegpu/std";
 import { submitDispatch } from "#src/gpu/device";
 import { typegpuComputePipeline } from "#src/gpu/typegpuPipeline";
 import type { Root } from "../backend";
-import type { OpType, Params } from "../op";
+import { defineOp } from "../defineOp";
+import { defineDescriptor } from "../descriptor";
+import type { Params } from "../op";
 import { rawBindGroup } from "../residentBind";
 
 const WG = 64;
@@ -99,17 +102,22 @@ function applyCpu(data: ArrayLike<number>, params: Params): Float32Array {
   return out;
 }
 
-export const thresholdOp: OpType = {
+/** The pattern for a new op's descriptor (ADR-0026): params as a zod object, meta through `.meta()`. */
+export const thresholdDescriptor = defineDescriptor({
   name: "threshold",
+  version: 1,
   label: "Threshold",
   describe: "Pointwise hard step or soft (logistic) threshold of a grid.",
   inputs: [{ name: "in", kind: "grid" }],
   outputs: [{ name: "out", kind: "grid", dtype: "f32" }],
-  params: [
-    { name: "thresh", type: "number", default: 0.5, min: -10, max: 10, step: 0.01 },
-    { name: "soft", type: "bool", default: false, describe: "logistic ramp instead of a hard step" },
-    { name: "softness", type: "number", default: 10, min: 0.1, max: 100, step: 0.1 },
-  ],
+  params: z.object({
+    thresh: z.number().min(-10).max(10).default(0.5).meta({ step: 0.01 }),
+    soft: z.boolean().default(false).meta({ help: "logistic ramp instead of a hard step" }),
+    softness: z.number().min(0.1).max(100).default(10).meta({ step: 0.1 }),
+  }),
+});
+
+export const thresholdOp = defineOp(thresholdDescriptor, {
   inferShapes(inputs) {
     return [inputs[0]!];
   },
@@ -140,4 +148,4 @@ export const thresholdOp: OpType = {
     const inField = inputs[0]!;
     return [{ shape: inField.shape, dtype: "f32", data: applyCpu(inField.data!, params) }];
   },
-};
+});

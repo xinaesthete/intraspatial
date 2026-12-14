@@ -77,7 +77,8 @@
     "unplugin-typegpu": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "webgpu": "^0.4.0"
+    "webgpu": "^0.4.0",
+    "zod": "^4.6.7"
   },
   "volta": {
     "node": "24.18.0"
@@ -175,7 +176,8 @@
   },
   "peerDependencies": {
     "typegpu": "^0.11.9",
-    "webgpu": "^0.4.0"
+    "webgpu": "^0.4.0",
+    "zod": "^4.0.0"
   },
   "peerDependenciesMeta": {
     "webgpu": {

@@ -1,7 +1,8 @@
 // Presentation metadata for the palette: which category each node falls under, and
 // rich help (prose + display math) for its tooltip. Kept here (UI-side) so the runtime
 // op definitions stay lean; an op may still carry its own `category`/`help` on OpType,
-// which takes precedence (see specs.ts). Math strings are LaTeX, rendered with KaTeX.
+// which takes precedence (see specs.ts). Math strings are LaTeX, rendered with KaTeX. The category
+// order is the library's recommended list, `OP_CATEGORIES`.
 import type { OpHelp } from "../../src/gpu/graph";
 
 /** Category per node name (ops + sources). Drives palette grouping + the `/` palette. */
@@ -48,19 +49,6 @@ export const OP_CATEGORY: Record<string, string> = {
   idwt: "Wavelet",
   thresholdDetail: "Wavelet",
 };
-
-/** Order categories appear in the palette (anything else sorts after, alphabetically). */
-export const CATEGORY_ORDER: string[] = [
-  "Sources",
-  "Image & grid",
-  "Arithmetic",
-  "Complex",
-  "Linear algebra",
-  "Wavelet",
-  "Spatial & TDA",
-  "Simulation",
-  "Other",
-];
 
 /** Rich help for the showcase ops (math rendered as KaTeX). */
 export const OP_HELP: Record<string, OpHelp> = {
