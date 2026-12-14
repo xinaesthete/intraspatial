@@ -36,7 +36,8 @@ export interface CompositorLevel {
 
 /** A dense field, laid out as `splatVolume` writes it (see `compositorWgsl.ts`). */
 export interface DenseFieldSource {
-  /** One f32 per voxel, x fastest. A function is asked again at every draw. */
+  /** One f32 per voxel, x fastest, in a buffer made with `STORAGE` usage (else the field is left
+   *  out). A function is asked again at every draw. */
   readonly field: BufferSource;
   readonly dims: readonly [number, number, number];
   /** The low corner, in the coordinates the view projects from. */
@@ -68,7 +69,7 @@ export interface ImageVolumeSource {
 
 /** What the last draw left out: see `VolumeCompositor.leftOut`. */
 export interface CompositorLeftOut {
-  /** Fields that cannot be read (too short a buffer, no voxel), or past the first four. */
+  /** Fields that cannot be read (no `STORAGE` usage, too short a buffer, no voxel), or past the first four. */
   readonly fields: number;
   /** Levels past the first eight, over the fields drawn. */
   readonly levels: number;
@@ -212,9 +213,13 @@ export class VolumeCompositor {
     const { device } = this;
     const usable = usableSources(sources);
     const boxes = shareBoxes(usable);
-    const every = boxes.flatMap((box, b) =>
-      box.fields.flatMap((field, channel) => field.levels.map((level) => ({ level, box: b, channel }))),
-    );
+    // In the sources' order, whichever box (and channel of it) each field shares: which levels the
+    // limit leaves out does not depend on how the fields are packed.
+    const every = usable.flatMap((field) => {
+      const box = boxes.findIndex((b) => b.fields.includes(field));
+      const channel = boxes[box]!.fields.indexOf(field);
+      return field.levels.map((level) => ({ level, box, channel }));
+    });
     const levels = every.slice(0, COMPOSITOR_MAX_LEVELS);
     const images = sources.filter((s): s is ImageVolumeSource => "atlas" in s && s.channels.length > 0);
     const image = images[0] ?? null;
@@ -533,7 +538,8 @@ function usableSources(sources: readonly VolumeSource[]): Usable[] {
     if (!("field" in source)) continue;
     const buffer = resolveBuffer(source.field);
     const [nx, ny, nz] = source.dims.map((v) => Math.floor(v)) as [number, number, number];
-    if (!buffer || nx < 1 || ny < 1 || nz < 1 || buffer.size < nx * ny * nz * 4 || !(source.voxel > 0)) continue;
+    if (!buffer || !(buffer.usage & GPUBufferUsage.STORAGE)) continue;
+    if (nx < 1 || ny < 1 || nz < 1 || buffer.size < nx * ny * nz * 4 || !(source.voxel > 0)) continue;
     out.push({ ...source, buffer, index });
     if (out.length === COMPOSITOR_MAX_SOURCES) break;
   }

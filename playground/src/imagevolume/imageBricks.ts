@@ -14,6 +14,7 @@ import {
   type Camera,
   type ChunkId,
   chunkCounts,
+  levelVoxelDims,
   chunkKey,
   hostSamples,
   type Multiscale,
@@ -69,7 +70,23 @@ export class ImageBricks {
     this.per = store.chunkShape.map((c, i) => c / BRICK[i]!) as [number, number, number];
     if (this.per.some((n) => !Number.isInteger(n) || n < 1))
       throw new Error(`ImageBricks: the store's chunks ${store.chunkShape.join("×")} are not whole numbers of ${BRICK.join("×")} bricks`);
-    this.ms = { ...store, chunkShape: BRICK, dtype: "f32", element: { kind: "scalar" } };
+    // The atlas places level L at 2^L of level 0's voxels: a pyramid that does not halve (rounding
+    // either way) would be drawn in the wrong place.
+    for (let level = 1; level < store.levelCount; level++) {
+      const dims = levelVoxelDims(store, level);
+      const halves = dims.every(
+        (d, i) => d === Math.ceil(store.voxelDims0[i]! / 2 ** level) || d === Math.max(1, Math.floor(store.voxelDims0[i]! / 2 ** level)),
+      );
+      if (!halves)
+        throw new Error(
+          `ImageBricks: level ${level} is ${dims.join("×")}, not level 0 (${store.voxelDims0.join("×")}) halved ${level} times`,
+        );
+    }
+    // Every brick takes a whole slot, edge bricks too: the selector is told each level is whole
+    // bricks, so its byte count is slots.
+    const whole = (d: readonly number[]) => d.map((v, i) => Math.ceil(v / BRICK[i]!) * BRICK[i]!) as [number, number, number];
+    const levelDims = Array.from({ length: store.levelCount }, (_, level) => whole(levelVoxelDims(store, level)));
+    this.ms = { ...store, voxelDims0: levelDims[0]!, levelDims, chunkShape: BRICK, dtype: "f32", element: { kind: "scalar" } };
     this.atlas = new BrickAtlas(device, {
       dims: store.voxelDims0,
       levels: store.levelCount,
@@ -147,6 +164,8 @@ export class ImageBricks {
         for (let x = 0; x < ex; x++) for (let c = 0; c < n; c++) data[(to + x) * n + c] = samples[c]![from + x]!;
       }
     if (this.atlas.put(id, data, [ex, ey, ez])) this.onArrive();
+    // The atlas was full of bricks in use: forget the set shown, so the next update asks again.
+    else this.shown = "";
   }
 
   /** A decoded store chunk of one channel, kept while among the last few asked for. */

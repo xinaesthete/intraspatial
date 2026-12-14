@@ -64,8 +64,6 @@ export class BrickAtlas {
   private readonly free: number[] = [];
   private readonly pageData: Uint8Array<ArrayBuffer>;
   private shown: readonly BrickId[] = [];
-  /** Bricks the page table points at: kept while shown. */
-  private inUse = new Set<string>();
   private clock = 0;
   private dirty = true;
   private finest: number | null = null;
@@ -80,6 +78,9 @@ export class BrickAtlas {
     const [sx, sy, sz] = layout.slots;
     if (Math.max(sx, sy, sz) > 255) throw new Error("BrickAtlas: at most 255 slots along an axis");
     if (layout.levels > 15) throw new Error("BrickAtlas: at most 15 levels");
+    const most = device.limits.maxTextureDimension3D;
+    if (sx * bx > most || sy * by > most || sz * bz > most)
+      throw new Error(`BrickAtlas: slots × brick is over the device's ${most} texels along an axis`);
     this.pageDims = [Math.ceil(layout.dims[0] / bx), Math.ceil(layout.dims[1] / by), Math.ceil(layout.dims[2] / bz)];
     this.texelChannels = channels === 3 ? 4 : channels;
     this.format = channels === 1 ? "r16float" : channels === 2 ? "rg16float" : "rgba16float";
@@ -150,8 +151,9 @@ export class BrickAtlas {
       { bytesPerRow: bx * tc * 2, rowsPerImage: by },
       [bx, by, bz],
     );
-    // The atlas holds f16: widen by more than its rounding.
-    for (let c = 0; c < 4; c++) high[c] = c < channels ? high[c]! + Math.abs(high[c]!) * 1e-3 : -3.4e38;
+    // The highest value the atlas holds, as f16 (rounding is monotonic, so the f16 of the highest):
+    // filtering between f16 values cannot go above it.
+    for (let c = 0; c < 4; c++) high[c] = c < channels ? Math.max(high[c]!, fromHalf(toHalf(high[c]!))) : -3.4e38;
     this.device.queue.writeTexture({ texture: ranges, origin: at }, high.buffer, { bytesPerRow: 16 }, [1, 1, 1]);
     this.held.set(k, { slot, shown: ++this.clock });
     this.dirty = true;
@@ -187,8 +189,10 @@ export class BrickAtlas {
     let oldest: string | null = null;
     let when = Infinity;
     const coarsest = this.layout.levels - 1;
+    // What the view asks for now (not as of the last draw): each brick shown, or what stands in for it.
+    const inUse = new Set(this.shown.flatMap((id) => this.drawnFor(id)?.k ?? []));
     for (const [k, h] of this.held) {
-      if (this.inUse.has(k) || k.startsWith(`${coarsest}:`)) continue;
+      if (inUse.has(k) || k.startsWith(`${coarsest}:`)) continue;
       if (h.shown < when) {
         when = h.shown;
         oldest = k;
@@ -201,26 +205,33 @@ export class BrickAtlas {
     return slot;
   }
 
-  /** The page table from scratch: every shown brick's cells point at it or its nearest held ancestor. */
+  /** The brick drawn for `id`: itself if held, else its nearest held ancestor. */
+  private drawnFor(id: BrickId): { h: Held; k: string; level: number } | null {
+    let { level, x, y, z } = id;
+    for (; level < this.layout.levels; level++, x >>= 1, y >>= 1, z >>= 1) {
+      const k = key({ level, x, y, z });
+      const h = this.held.get(k);
+      if (h) return { h, k, level };
+    }
+    return null;
+  }
+
+  /** The page table from scratch: every shown brick's cells point at it or its nearest held ancestor.
+   *  Coarse requests are written first, so a finer one inside them wins its cells; then no region is
+   *  one entry throughout, and every cell's region is marked as its own level-0 cell. */
   private rebuild(): void {
     const page = this.pageData;
     page.fill(0);
     const [pw, ph, pd] = this.pageDims;
     const [sx, sy] = this.layout.slots;
-    this.inUse = new Set();
+    const written = new Uint8Array(pw * ph * pd);
+    let overlap = false;
     this.finest = null;
-    for (const id of this.shown) {
-      let { level, x, y, z } = id;
-      let h: Held | undefined;
-      let k = "";
-      for (; level < this.layout.levels; level++, x >>= 1, y >>= 1, z >>= 1) {
-        k = key({ level, x, y, z });
-        h = this.held.get(k);
-        if (h) break;
-      }
-      if (!h) continue;
+    for (const id of [...this.shown].sort((a, b) => b.level - a.level)) {
+      const drawn = this.drawnFor(id);
+      if (!drawn) continue;
+      const { h, level } = drawn;
       h.shown = ++this.clock;
-      this.inUse.add(k);
       this.finest = Math.min(this.finest ?? level, level);
       const slot = [h.slot % sx, Math.floor(h.slot / sx) % sy, Math.floor(h.slot / (sx * sy))];
       // The cells of the brick shown (not of the ancestor standing in for it).
@@ -229,7 +240,10 @@ export class BrickAtlas {
       for (let cz = z0; cz < Math.min(z0 + span, pd); cz++) {
         for (let cy = y0; cy < Math.min(y0 + span, ph); cy++) {
           for (let cx = x0; cx < Math.min(x0 + span, pw); cx++) {
-            const o = ((cz * ph + cy) * pw + cx) * 4;
+            const cell = (cz * ph + cy) * pw + cx;
+            if (written[cell]) overlap = true;
+            written[cell] = 1;
+            const o = cell * 4;
             page[o] = slot[0]!;
             page[o + 1] = slot[1]!;
             page[o + 2] = slot[2]!;
@@ -238,6 +252,7 @@ export class BrickAtlas {
         }
       }
     }
+    if (overlap) for (let o = 3; o < page.length; o += 4) page[o]! &= 0x0f;
     this.device.queue.writeTexture({ texture: this.textures.page }, page, { bytesPerRow: pw * 4, rowsPerImage: ph }, [pw, ph, pd]);
     this.dirty = false;
   }
@@ -245,6 +260,16 @@ export class BrickAtlas {
 
 const f32 = new Float32Array(1);
 const u32 = new Uint32Array(f32.buffer);
+
+/** An f16's value, from its bits. */
+function fromHalf(h: number): number {
+  const sign = h & 0x8000 ? -1 : 1;
+  const e = (h >> 10) & 0x1f;
+  const m = h & 0x3ff;
+  if (e === 0) return sign * m * 2 ** -24;
+  if (e === 0x1f) return m ? Number.NaN : sign * Infinity;
+  return sign * (1 + m / 1024) * 2 ** (e - 15);
+}
 
 /** The f16 nearest an f32, as its bits. */
 function toHalf(v: number): number {

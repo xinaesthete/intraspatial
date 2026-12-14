@@ -99,6 +99,32 @@ describe("PivotOrbitController", () => {
     expect(asked).toEqual([[288, 205]]);
   });
 
+  it("picks where the button went down under a CSS scale too", () => {
+    const asked: number[][] = [];
+    const controller = controllerOf(PivotOrbitController);
+    const getPivot = (pos: [number, number]) => {
+      asked.push(pos);
+      return point;
+    };
+    const props = { ...VIEW, id: "orbit", x: 0, y: 0, getPivot };
+    controller.setProps(props);
+    // A canvas drawn at twice its size: mjolnir halves the position (client 220 → 110) but gives
+    // the distance moved in client pixels (20, so the press was at client 200, i.e. 100).
+    const rootElement = { offsetWidth: 400, offsetHeight: 300, getBoundingClientRect: () => ({ width: 800, height: 600 }) };
+    const panstart = {
+      type: "panstart",
+      offsetCenter: { x: 110, y: 60 },
+      deltaX: 20,
+      deltaY: -10,
+      rootElement,
+      srcEvent: {},
+      leftButton: true,
+      stopPropagation() {},
+    };
+    controller.handleEvent(panstart as object as Parameters<typeof controller.handleEvent>[0]);
+    expect(asked).toEqual([[100, 65]]);
+  });
+
   it("forgets the pivot when the drag ends", () => {
     const state = stateOf(PivotOrbitController, point).rotateStart({ pos: [10, 10] });
     expect(state.getState()).toMatchObject({ startRotatePivot: point });

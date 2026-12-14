@@ -180,6 +180,8 @@ struct Uniforms {
 const NO_END = 1e30;
 const BRICK = ${COMPOSITOR_BRICK}.0;
 const CLOUD = ${COMPOSITOR_CLOUD}.0;
+/** What the image reads where it has nothing: lower than any window. */
+const NO_SAMPLE = -3.4e38;
 /** Samples toward the light from each shell met, when light goes through shells. */
 const LIGHT_SAMPLES = 8u;
 /** The least opacity a glow lays for its pixel to have a point. */
@@ -262,19 +264,20 @@ fn image_span(p0: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
   return span_of(im.origin.xyz, im.origin.xyz + im.dims.xyz * im.voxel.xyz, p0, dir);
 }
 
-/** The image's channels at p, from the brick drawn there; 0 outside the image or where no brick is. */
+/** The image's channels at p, from the brick drawn there. Outside the image or where no brick is,
+ *  NO_SAMPLE: below any window, so it never glows (a held 0 still does, if a window starts below 0). */
 fn image_value(p: vec3<f32>) -> vec4<f32> {
   let im = u.image;
   let g = (p - im.origin.xyz) / im.voxel.xyz;
   if (im.origin.w == 0.0 || any(g < vec3<f32>(0.0)) || any(g > im.dims.xyz)) {
-    return vec4<f32>(0.0);
+    return vec4<f32>(NO_SAMPLE);
   }
   let pages = vec3<i32>(textureDimensions(pageTable));
   let cell = min(vec3<i32>(g / im.brick.xyz), pages - vec3<i32>(1));
   let e = textureLoad(pageTable, cell, 0);
   let drawn = e.w & 15u;
   if (drawn == 0u) {
-    return vec4<f32>(0.0);
+    return vec4<f32>(NO_SAMPLE);
   }
   // The brick's level voxel is s of level 0's. Where it starts, and p within it, in its own voxels.
   let s = f32(1u << (drawn - 1u));
@@ -328,16 +331,21 @@ fn span_of(lo: vec3<f32>, hi: vec3<f32>, p0: vec3<f32>, dir: vec3<f32>) -> vec2<
 
 /** How far the line may jump from t without meeting a shell or a glow, when to ask again, and how
  *  long its steps may be until then. Where some field's brick holds one of its levels, or the image's
- *  brick glows: (t, where that brick ends, half a voxel of the finest such brick), as the line cannot
- *  jump before then. Else the nearest point where some brick ends (or a box begins), twice, and
+ *  brick glows: (t, where that brick ends or something else could start, whichever is nearer, half a
+ *  voxel of the finest such brick), as the line cannot jump before then. Else the nearest point where some brick ends (or a box begins), twice, and
  *  NO_END. */
-fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
+fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec4<f32> {
   let boxes = u32(u.frame.march.z);
   let levels = u32(u.frame.march.w);
   let p = p0 + dir * t;
   var until = NO_END;
   var held = -1.0;
   var fine = NO_END;
+  // The nearest point where something that does not hold or glow here could start to (a box or the
+  // image entered, a brick or region left that holds nothing), counted only for a source whose own
+  // step is finer than the steps taken here could be; and that finest such step.
+  var enter = NO_END;
+  var enterStep = NO_END;
   for (var s = 0u; s < boxes; s = s + 1u) {
     let b = u.boxes[s];
     let g = (p - b.origin.xyz) / b.origin.w;
@@ -346,6 +354,8 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
       let span = box_span(s, p0, dir);
       if (span.x > t && span.x < span.y) {
         until = min(until, span.x);
+        enter = min(enter, span.x);
+        enterStep = min(enterStep, 0.5 * b.origin.w);
       }
       continue;
     }
@@ -372,6 +382,9 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
     if (holds) {
       held = max(held, leaves);
       fine = min(fine, 0.5 * b.origin.w);
+    } else {
+      enter = min(enter, leaves);
+      enterStep = min(enterStep, 0.5 * b.origin.w);
     }
     until = min(until, leaves);
   }
@@ -382,6 +395,8 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
       let span = image_span(p0, dir);
       if (span.x > t && span.x < span.y) {
         until = min(until, span.x);
+        enter = min(enter, span.x);
+        enterStep = min(enterStep, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)));
       }
     } else {
       // The region of the brick the view asked for here, which shares one entry: dark if nothing is
@@ -402,18 +417,24 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
         held = max(held, leaves);
         // Half a voxel of the level drawn here.
         fine = min(fine, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)) * f32(1u << (drawn - 1u)));
+      } else {
+        enter = min(enter, leaves);
+        enterStep = min(enterStep, 0.5 * min(im.voxel.x, min(im.voxel.y, im.voxel.z)));
       }
       until = min(until, leaves);
     }
   }
   if (held >= 0.0) {
-    return vec3<f32>(t, held, fine);
+    // Ask again where the last brick that holds ends, or sooner where something else could start
+    // (a finer field inside a coarse glowing brick must get its own step); w: steps must stop there.
+    if (enter < held && enterStep < fine) {
+      return vec4<f32>(t, enter, fine, 1.0);
+    }
+    return vec4<f32>(t, held, fine, 0.0);
   }
-  return vec3<f32>(until, until, NO_END);
+  return vec4<f32>(until, until, NO_END, 0.0);
 }
 
-/** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
- *  is the pixel's point (see \`Out\`). */
 /** Light through a shell: how much of the light reaches p, through what lies inside the level between
  *  p and the light, out to three times the reach. 1 where nothing is in the way; thin lobes and edges
  *  let more through than thick cores. Samples count as inside by how far above the level they are,
@@ -429,6 +450,8 @@ fn light_through(s: u32, c: u32, level: f32, p: vec3<f32>) -> f32 {
   return exp(-inside * ds / reach);
 }
 
+/** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
+ *  is the pixel's point (see \`Out\`). */
 fn lay_shell(which: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
   let level = u.levels[which];
   if ((*hit).w == 0.0) {
@@ -562,11 +585,14 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   var t = enter;
   // Until here the line is in a brick that holds a shell, and cannot jump.
   var held = t;
+  // Where a step must stop, as something else could start there; NO_END when steps may run past.
+  var stop = NO_END;
   for (var k = 0u; k < maxSteps && t < leave && acc.a <= 0.995; k = k + 1u) {
     if (!must_step && t >= held) {
       // Jump to just short of the next brick face; the step after crosses it.
       let clear = clear_until(p0, dir, t);
       held = clear.y;
+      stop = select(NO_END, clear.y, clear.w > 0.0);
       here = max(select(clear.z, dt, clear.z >= NO_END), least);
       let land = min(clear.x, leave) - 0.05 * dt;
       if (land > t + dt) {
@@ -576,8 +602,9 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
         continue;
       }
     }
-    // A coarse brick's step stops at its far face, where the next brick says how long the next is.
-    let next = min(t + select(here, dt, must_step), leave);
+    // A coarse step runs past its brick's face (stopping there costs more than it gains), but not past
+    // where another source could start: a finer field inside a coarse glowing brick gets its step.
+    let next = min(min(t + select(here, dt, must_step), leave), max(stop, t + least));
     must_step = false;
     let at = p0 + dir * next;
     let after = sample_boxes(boxes, at);
@@ -590,7 +617,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> Out {
   // Leaving the last box before the opaque surface: one more step, outside, closes the shells.
   if (t >= leave && leave < end && acc.a <= 0.995) {
     var outside: array<vec4<f32>, ${COMPOSITOR_MAX_SOURCES}>;
-    lay_crossings(before, outside, p0, dir, leave, dt, &acc, &hit);
+    // At the face itself: a shell closed by the box is met there.
+    lay_crossings(before, outside, p0, dir, leave, 0.0, &acc, &hit);
   }
   // A glow that shows but never makes the pixel half opaque: the point its light comes from.
   if (hit.w == 0.0 && glow.w >= FAINT) {

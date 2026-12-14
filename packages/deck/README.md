@@ -165,7 +165,7 @@ hidden behind them and seen in front of them. Translucent deck layers are not me
 
 ```ts
 const volumes = new DeckVolumeCompositor(device, () => deck);
-const under = (pos: [number, number]) => volumes.pointUnder(pos)?.position.slice() ?? null;
+const under: PivotPicker = (pos, viewport) => volumes.pointUnder(pos, viewport)?.position.slice() ?? null;
 new Deck({
   ...,
   onAfterRender: volumes.onAfterRender,

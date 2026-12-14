@@ -20,11 +20,14 @@ export interface VolumeCompositorHandle {
   /** For the element around the Deck. */
   readonly onPointerMove: (event: PointerEvent<HTMLElement>) => void;
   readonly onPointerLeave: () => void;
-  /** What is under `pos`, or under the pointer: `DeckVolumeCompositor.pointUnder`. */
-  readonly pointUnder: (pos?: readonly [number, number]) => CompositorPoint | null;
+  /** What is under `pos` in `viewport`, or under the pointer: `DeckVolumeCompositor.pointUnder`. */
+  readonly pointUnder: (pos?: readonly [number, number], viewport?: { readonly id?: string }) => CompositorPoint | null;
+  /** What is under a client position, read now: `DeckVolumeCompositor.readUnder`. */
+  readonly readUnder: (clientX: number, clientY: number) => Promise<CompositorPoint | null>;
 }
 
 const NOTHING = () => null;
+const READ_NOTHING = () => Promise.resolve(null);
 const IGNORE = () => {};
 
 export function useVolumeCompositor(
@@ -51,5 +54,6 @@ export function useVolumeCompositor(
     onPointerMove,
     onPointerLeave: composite?.pointerLeave ?? IGNORE,
     pointUnder: composite?.pointUnder ?? NOTHING,
+    readUnder: composite?.readUnder ?? READ_NOTHING,
   };
 }

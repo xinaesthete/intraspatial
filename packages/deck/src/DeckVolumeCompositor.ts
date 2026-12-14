@@ -37,19 +37,25 @@ export type CompositorDeck = Pick<Deck, "getCanvas" | "getViewports" | "redraw">
 /** What was under the pointer at `pos` (CSS pixels from the viewport's top left), in `viewport`. */
 export interface PointReading {
   readonly pos: readonly [number, number];
-  readonly viewport: Pick<Viewport, "project" | "unproject">;
+  readonly viewport: Pick<Viewport, "id" | "project" | "unproject">;
   readonly point: CompositorPoint | null;
 }
 
 /**
  * The point under `pos` from recent readings: the nearest reading as it is if taken within 2 px;
- * within 24, its depth on the line under `pos`; else null. Without `pos`, the newest reading.
+ * within 24, its depth on the line under `pos` (an estimate); else null. With `viewport`, only
+ * readings taken in the view of that id count. Without `pos`, the newest reading.
  */
-export function pointFromReadings(readings: readonly PointReading[], pos?: readonly [number, number]): CompositorPoint | null {
+export function pointFromReadings(
+  readings: readonly PointReading[],
+  pos?: readonly [number, number],
+  viewport?: { readonly id?: string },
+): CompositorPoint | null {
   if (!pos) return readings.at(-1)?.point ?? null;
   let best: PointReading | undefined;
   let away = Infinity;
   for (const r of readings) {
+    if (viewport?.id !== undefined && r.viewport.id !== viewport.id) continue;
     const d = Math.max(Math.abs(r.pos[0] - pos[0]), Math.abs(r.pos[1] - pos[1]));
     if (d < away) [best, away] = [r, d];
   }
@@ -74,9 +80,13 @@ export class DeckVolumeCompositor {
   private preview = 0.5;
   private moving = false;
   private settle: ReturnType<typeof setTimeout> | undefined;
-  private hover: { viewport: Viewport; pos: [number, number] } | null = null;
+  /** The pointer, in client coordinates: resolved against the canvas and views of each frame. */
+  private hover: { clientX: number; clientY: number } | null = null;
   /** Newest last. */
   private readings: PointReading[] = [];
+  /** Bumped when what was read stops holding (a frame, the pointer leaving): a reading begun
+   *  before is dropped. */
+  private generation = 0;
   private busy = false;
   private again = false;
 
@@ -104,6 +114,7 @@ export class DeckVolumeCompositor {
     const resolution = this.moving ? this.preview : (this.options.resolution ?? 1);
     compositeAfterDeck(this.compositor, device, deck.getViewports(), this.sources, { ...this.options, resolution });
     // The scene may have changed: what was read no longer holds, and under a still pointer is read again.
+    this.generation++;
     this.readings = [];
     this.read();
   };
@@ -123,30 +134,46 @@ export class DeckVolumeCompositor {
 
   /** The pointer moved, in client coordinates. */
   readonly pointerMove = (clientX: number, clientY: number): void => {
-    const deck = this.getDeck();
-    const canvas = deck?.getCanvas();
-    if (!deck || !canvas) return;
-    const box = canvas.getBoundingClientRect();
-    const x = clientX - box.left;
-    const y = clientY - box.top;
-    const viewport = deck.getViewports().find((v) => v.containsPixel({ x, y }));
-    this.hover = viewport ? { viewport, pos: [x - viewport.x, y - viewport.y] } : null;
+    this.hover = { clientX, clientY };
     this.read();
   };
 
   readonly pointerLeave = (): void => {
     this.hover = null;
+    this.generation++;
     this.readings = [];
   };
 
   /** What is under `pos` (CSS pixels from the viewport's top left, as deck's controllers give it),
-   *  or without `pos` under the pointer: see `pointFromReadings`. Null: nothing, or not known. */
-  readonly pointUnder = (pos?: readonly [number, number]): CompositorPoint | null => pointFromReadings(this.readings, pos);
+   *  in `viewport` if given (as a `PivotPicker` is), or without `pos` under the pointer: see
+   *  `pointFromReadings`. Null: nothing, or not known yet. */
+  readonly pointUnder = (pos?: readonly [number, number], viewport?: { readonly id?: string }): CompositorPoint | null =>
+    pointFromReadings(this.readings, pos, viewport);
+
+  /** What is under a client position in the last frame drawn, read now (for a click, which cannot
+   *  wait on the pointer's readings). Null: nothing there, or not over a view. */
+  readonly readUnder = async (clientX: number, clientY: number): Promise<CompositorPoint | null> => {
+    const at = this.resolve(clientX, clientY);
+    return at ? readPointAfterDeck(this.compositor, at.viewport, at.pos) : null;
+  };
 
   destroy(): void {
     clearTimeout(this.settle);
     this.hover = null;
+    this.generation++;
     this.compositor.destroy();
+  }
+
+  /** A client position as a view and a position in it, in the Deck as it is now. */
+  private resolve(clientX: number, clientY: number): { viewport: Viewport; pos: [number, number] } | null {
+    const deck = this.getDeck();
+    const canvas = deck?.getCanvas();
+    if (!deck || !canvas) return null;
+    const box = canvas.getBoundingClientRect();
+    const x = clientX - box.left;
+    const y = clientY - box.top;
+    const viewport = deck.getViewports().find((v) => v.containsPixel({ x, y }));
+    return viewport ? { viewport, pos: [x - viewport.x, y - viewport.y] } : null;
   }
 
   /** One reading at a time; the latest position asked for is read next. */
@@ -159,13 +186,14 @@ export class DeckVolumeCompositor {
     void (async () => {
       do {
         this.again = false;
-        const at = this.hover;
+        const at = this.hover && this.resolve(this.hover.clientX, this.hover.clientY);
         if (!at) break;
+        const generation = this.generation;
         try {
           const point = await readPointAfterDeck(this.compositor, at.viewport, at.pos);
-          if (this.hover) this.readings = [...this.readings.slice(1 - KEPT), { ...at, point }];
+          if (generation === this.generation) this.readings = [...this.readings.slice(1 - KEPT), { ...at, point }];
         } catch {
-          this.readings = [];
+          if (generation === this.generation) this.readings = [];
         }
       } while (this.again);
       this.busy = false;

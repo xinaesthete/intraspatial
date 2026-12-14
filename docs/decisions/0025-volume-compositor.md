@@ -53,7 +53,7 @@ Every source has a world→box transform, a sampler and a mode.
 | Source | Sampler | Channels | Phase |
 |---|---|---|---|
 | Dense field (`splatVolume`, metaballs) | f32 storage buffer, trilinear in WGSL (what `IsoSurfaceLayer` samples now) | 1 | 1 |
-| Several densities at once (category slots, see [3D density](density-3d.md)) | one `vec4` per voxel | ≤ 4 | 1 |
+| Several densities at once (category slots, see [3D density](../density-3d.md)) | one `vec4` per voxel | ≤ 4 | 1 |
 | Imagery volume (OME-Zarr) | brick atlas + page table, ported from `playground/src/datasource/volumeRenderer.ts` (three.js, R8, one channel) | ≤ 4, one colour and window each | 3 (built) |
 | Brick-atlas density (large or sparse fields) | same as imagery | ≤ 4 | later |
 
@@ -136,7 +136,7 @@ Checked:
 | Point target | the march writes a second, unblended `rgba32float` target the size of what it marches: the first shell's position with w = 1 + its level, else deck's opaque surface (unprojected from its depth) with w = −1, else 0 |
 | `readPoint(x, y)` | copies one texel of the last draw's points to a mapped buffer: `{ position, shell?: { source, level } }` or null. Null too when the last draw drew nothing (no levels) |
 | `readPointAfterDeck(compositor, viewport, pos)` | the same for a pointer position as deck's controllers give it, mapped through deck's viewport rectangle (above) |
-| `useVolumeCompositor` (playground) | reads under the pointer on every move and after every frame, one reading at a time. `pointUnder(pos)` answers deck's synchronous pickers with the latest reading taken within 2 px of `pos` |
+| `DeckVolumeCompositor` (first in the playground's `useVolumeCompositor`) | reads under the pointer on every move and after every frame, one reading at a time, resolving the pointer against the frame's views; a reading begun before a frame or the pointer leaving is dropped. `pointUnder(pos, viewport)` answers deck's synchronous pickers from the readings since the last frame, in that view: the nearest, as it is if taken within 2 px of `pos`; within 24 px, **an estimate**: the point on the line under `pos` at that reading's depth; else null. `readUnder(clientX, clientY)` reads at once, for a click |
 | Density page | pivot and anchor: the point under the pointer, else the nearest molecule as before. A click names the gene and level of the shell under it |
 
 Checked:

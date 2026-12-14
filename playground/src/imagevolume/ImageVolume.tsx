@@ -84,6 +84,7 @@ export function ImageVolume() {
     if (!device) return;
     let live = true;
     let made: ImageBricks | null = null;
+    let fieldMade: Promise<ImageField | null> = Promise.resolve(null);
     setOpened(null);
     setError(null);
     setLoading("opening the store…");
@@ -98,7 +99,9 @@ export function ImageVolume() {
       made = new ImageBricks(device, all, redraw);
       setLoading("sampling each channel's range, and making the field…");
       const ranges = await Promise.all(all.map((v) => v.autoRange()));
-      const field = await imageField(device, all[all.length - 1]!, made.origin, made.voxel);
+      const making = imageField(device, all[all.length - 1]!, made.origin, made.voxel);
+      fieldMade = making;
+      const field = await making;
       if (!live) return;
       setChannels(all.map((_, c) => ({ on: true, strength: c === 0 ? -1 : -1.3 })));
       setOpened({ bricks: made, ranges, field, label: first.label });
@@ -112,6 +115,11 @@ export function ImageVolume() {
     return () => {
       live = false;
       made?.destroy();
+      // The field's buffer is this page's (the compositor only reads it).
+      void fieldMade.then((f) => {
+        const buffer = f?.source.field;
+        if (buffer && typeof buffer === "object") buffer.destroy();
+      });
     };
   }, [device, store, redraw]);
 
@@ -139,7 +147,7 @@ export function ImageVolume() {
   }, [opened, channels, shells]);
 
   const volume = useVolumeCompositor(device, sources, OPTIONS);
-  const { pointUnder } = volume;
+  const { pointUnder, readUnder } = volume;
 
   // The bricks the view needs, asked for after each frame whose view changed.
   const last = useRef<{ matrix: number[]; q: number; bricks: ImageBricks | null }>({ matrix: [], q, bricks: null });
@@ -172,8 +180,8 @@ export function ImageVolume() {
   }, [opened]);
 
   const getPivot = useCallback<PivotPicker>(
-    (pos) => {
-      const under = pointUnder(pos);
+    (pos, viewport) => {
+      const under = pointUnder(pos, viewport);
       return under ? [...under.position] : null;
     },
     [pointUnder],
@@ -207,9 +215,10 @@ export function ImageVolume() {
   const [pressedAt, setPressedAt] = useState<[number, number] | null>(null);
   const [clicked, setClicked] = useState<string | null>(null);
   const onClick = useCallback(
-    (event: { clientX: number; clientY: number }) => {
+    async (event: { clientX: number; clientY: number }) => {
       if (pressedAt && Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 4) return;
-      const under = pointUnder();
+      // Read now, from the frame drawn: the pointer's readings may not have caught up.
+      const under = await readUnder(event.clientX, event.clientY);
       const at = under ? `(${under.position.map((v) => v.toFixed(1)).join(", ")})` : "";
       setClicked(
         !under
@@ -221,7 +230,7 @@ export function ImageVolume() {
               : `the outline at ${at}`,
       );
     },
-    [pressedAt, pointUnder],
+    [pressedAt, readUnder],
   );
 
   const setChannel = (c: number, change: Partial<ChannelControl>) =>
@@ -277,7 +286,7 @@ export function ImageVolume() {
                 />
               </label>
               <label>
-                detail: {q.toFixed(2)} voxels per pixel
+                detail: {q.toFixed(2)} samples per pixel (higher: finer bricks)
                 <input type="range" min={0.25} max={2} step={0.05} value={q} onChange={(e) => setQ(Number(e.target.value))} />
               </label>
               <div className="hint">{opened.label}</div>

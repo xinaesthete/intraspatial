@@ -458,6 +458,37 @@ describe("VolumeCompositor", () => {
     field.destroy();
   });
 
+  it("takes a fine field's step inside a coarse glowing image, so a narrow shell is not stepped over", async () => {
+    const device = await getDevice();
+    // A field twice as fine as the image's level 1, with one hot voxel: above 0.5 only within a
+    // quarter of the image's step of it, on the line through the middle pixel.
+    const n = 2 * N;
+    const data = new Float32Array(n * n * n);
+    // (Screen y runs down: the middle pixel's line is through voxel row n/2 - 1.)
+    // Its depth is one the image's steps pass over, without the fix (checked).
+    data[n / 2 + n * (n / 2 - 1 + n * (n / 2 + 2))] = 1;
+    const field = upload(device, data);
+    const hot: DenseFieldSource = { field, dims: [n, n, n], origin: [-1, -1, -1], voxel: 2 / n, levels: [{ value: 0.5, color: RED }] };
+    const atlas = imageAtlas(
+      device,
+      1,
+      everyBrick(1).map((id) => [id, [1]]),
+    );
+    atlas.show(everyBrick(1));
+    const faint = image(atlas, [{ window: [0, 1], color: [0, 255, 0], opacity: 0.05 }]);
+    const shellUnder = async (sources: VolumeSource[]) => {
+      let point: CompositorPoint | null = null;
+      await composite(sources, 1, [WHOLE], 1, async (c) => {
+        point = await c.readPoint(SIZE / 2 + 0.5, SIZE / 2 + 0.5);
+      });
+      return (point as CompositorPoint | null)?.shell;
+    };
+    expect(await shellUnder([hot])).toEqual({ source: 0, level: 0 });
+    expect(await shellUnder([faint, hot])).toEqual({ source: 1, level: 0 });
+    atlas.destroy();
+    field.destroy();
+  });
+
   it("counts what a draw leaves out: fields past four, levels past eight, images past one", async () => {
     const device = await getDevice();
     const field = await radialField(device);

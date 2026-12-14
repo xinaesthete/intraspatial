@@ -78,8 +78,9 @@ export async function imageField(
         host.set(s.subarray((z * ty + y) * tx, (z * ty + y + 1) * tx), ((oz + z) * dims[1] + oy + y) * dims[0] + ox);
   }
 
-  // Cubes as wide as the level's narrowest voxel, over the same extent.
-  const levelVoxel = voxel.map((v) => v * 2 ** level);
+  // Cubes as wide as the level's narrowest voxel, over the same extent. The level's voxel from its
+  // real size (a pyramid's level need not be exactly half the one before).
+  const levelVoxel = voxel.map((v, i) => (v * volume.ms.voxelDims0[i]!) / dims[i]!);
   const edge = Math.min(...levelVoxel);
   const out = dims.map((d, i) => Math.ceil((d * levelVoxel[i]!) / edge)) as [number, number, number];
   const buffer = (label: string, size: number, usage: number) => device.createBuffer({ label: `imagevolume:${label}`, size, usage });

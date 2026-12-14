@@ -14,6 +14,7 @@ import DeckGL from "@deck.gl/react";
 import {
   anchorUnder,
   type Color,
+  COMPOSITOR_MAX_LEVELS,
   type DenseFieldSource,
   IsoSurfaceLayer,
   nearestPoint,
@@ -121,6 +122,8 @@ function gather(tiles: readonly PointsTile[], window: Rect, qvMin: number, stret
 /** What one gene's level is measured against: its mean density in the window, and the layer the
  *  molecules fill. Null for an empty slot. */
 interface LevelBasis {
+  /** The gene these are for. */
+  readonly code: number;
   /** Molecules per unit volume (per unit area with no depth), unstretched. */
   readonly mean: number;
   /** The layer's real depth; 1 with no depth, so `mean × depth` is per unit area either way. */
@@ -135,6 +138,7 @@ function levelBasis(cloud: Cloud | null, code: number | null | undefined, stretc
   const area = (cloud.window.maxX - cloud.window.minX) * (cloud.window.maxY - cloud.window.minY);
   const depth = cloud.hasDepth ? Math.max(cloud.depth, 1e-6) : 1;
   return {
+    code,
     mean: (cloud.counts.get(code) ?? 0) / (area * depth),
     depth,
     thickness: cloud.hasDepth ? cloud.depth * stretch : 0,
@@ -354,13 +358,16 @@ export function Density3D() {
     onPointerMove,
     onPointerLeave,
     pointUnder,
+    readUnder,
   } = useVolumeCompositor(device, volumes, { scatter });
+  // The compositor draws 8 levels at most, over all genes.
+  const levelsLeftOut = Math.max(0, volumes.reduce((n, v) => n + v.levels.length, 0) - COMPOSITOR_MAX_LEVELS);
   // Turning is about what is under the pointer: the first translucent shell, else a molecule's
   // sphere (both read back from the compositor). Where there is neither, the molecule nearest the
   // pointer. Zoom and pan hold the point under the pointer itself, at the same depth.
   const getPivot = useCallback<PivotPicker>(
     (pos, viewport) => {
-      const under = pointUnder(pos);
+      const under = pointUnder(pos, viewport);
       if (under) return [...under.position];
       return pickable ? (nearestPoint(pickable, pos, viewport, { maxPixels: 40 })?.position ?? null) : null;
     },
@@ -368,7 +375,7 @@ export function Density3D() {
   );
   const getAnchor = useCallback<PivotPicker>(
     (pos, viewport) => {
-      const under = pointUnder(pos);
+      const under = pointUnder(pos, viewport);
       if (under) return [...under.position];
       return pickable ? anchorUnder(pickable, pos, viewport, { maxPixels: 40 }) : null;
     },
@@ -379,18 +386,32 @@ export function Density3D() {
   const [pressedAt, setPressedAt] = useState<[number, number] | null>(null);
   const [clicked, setClicked] = useState<string | null>(null);
   const onClick = useCallback(
-    (event: { clientX: number; clientY: number }) => {
+    async (event: { clientX: number; clientY: number }) => {
       if (!pressedAt || Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 4) return;
-      const under = pointUnder();
-      if (!under) return setClicked("nothing under the pointer");
+      // Read now, from the frame drawn: the pointer's readings may not have caught up.
+      const under = await readUnder(event.clientX, event.clientY);
+      if (!under) {
+        // Opaque surfaces are not marched, so nothing is read there: the molecule nearest the pointer.
+        const deck = deckRef.current?.deck;
+        const viewport = deck?.getViewports()[0];
+        const box = deck?.getCanvas()?.getBoundingClientRect();
+        const near =
+          pickable && viewport && box
+            ? nearestPoint(pickable, [event.clientX - box.left - viewport.x, event.clientY - box.top - viewport.y], viewport, {
+                maxPixels: 40,
+              })
+            : null;
+        return setClicked(near ? `a molecule at (${near.position.map((v) => v.toFixed(1)).join(", ")})` : "nothing under the pointer");
+      }
       const at = under.position.map((v) => v.toFixed(1)).join(", ");
-      if (!under.shell) return setClicked(`a molecule at (${at})`);
+      if (!under.shell) return setClicked(`a molecule or surface at (${at})`);
+      // The gene of the fields drawn (which may still be the last choice while new ones are made).
       const slot = volumeSlots[under.shell.source];
-      const code = slot === undefined ? null : slots[slot];
-      const gene = code === null || code === undefined ? "?" : (names.get(code) ?? `#${code}`);
+      const code = slot === undefined ? undefined : fields?.tag[slot]?.code;
+      const gene = code === undefined ? "?" : (names.get(code) ?? `#${code}`);
       setClicked(`${gene}'s surface at ${SHELL_FACTORS[under.shell.level]}× the level, at (${at})`);
     },
-    [pressedAt, pointUnder, volumeSlots, slots, names],
+    [pressedAt, readUnder, volumeSlots, fields, names, deckRef, pickable],
   );
 
   const layers: Layer[] = [];
@@ -638,6 +659,7 @@ export function Density3D() {
               {fields && ` · ${fields.box.dims.join("×")} small cubes · density worked out in ${fields.ms.toFixed(0)} ms`}
               {fields && density.pending && " · working out the new density…"}
               {clicked && ` · clicked: ${clicked}`}
+              {levelsLeftOut > 0 && ` · ${levelsLeftOut} shell${levelsLeftOut > 1 ? "s" : ""} not drawn: 8 at most`}
             </div>
           </div>
           <div className="explainers">
