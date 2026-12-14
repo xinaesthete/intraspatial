@@ -198,6 +198,19 @@ export class BrickAtlas {
         oldest = k;
       }
     }
+    // Every slot in use: a stand-in (an ancestor drawn for a brick not yet held, not asked for
+    // itself) may go where a coarser held brick can stand in instead, so finer bricks can arrive.
+    if (oldest === null) {
+      const asked = new Set(this.shown.map(key));
+      for (const k of inUse) {
+        const h = this.held.get(k)!;
+        if (asked.has(k) || k.startsWith(`${coarsest}:`) || h.shown >= when) continue;
+        const [level = 0, x = 0, y = 0, z = 0] = k.split(":").map(Number);
+        if (!this.drawnFor({ level: level + 1, x: x >> 1, y: y >> 1, z: z >> 1 })) continue;
+        when = h.shown;
+        oldest = k;
+      }
+    }
     if (oldest === null) return null;
     const slot = this.held.get(oldest)!.slot;
     this.held.delete(oldest);

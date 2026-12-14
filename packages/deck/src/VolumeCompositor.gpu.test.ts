@@ -333,6 +333,12 @@ describe("VolumeCompositor", () => {
     const [preview] = await read(1, 0.5, [[32, 32]]);
     expect(preview?.shell).toEqual({ source: 1, level: 0 });
     expect(Math.abs(preview!.position[2] - 0.675)).toBeLessThan(0.04);
+    // A shell that does not show is not picked: red's, inside it, is.
+    let behind: CompositorPoint | null = null;
+    await composite([sources[0]!, source(field, [{ value: 0.25, color: [0, 0, 255, 0] }])], 1, [WHOLE], 1, async (c) => {
+      behind = await c.readPoint(32.5, 32.5);
+    });
+    expect((behind as CompositorPoint | null)?.shell).toEqual({ source: 0, level: 0 });
     field.destroy();
   });
 
@@ -376,6 +382,27 @@ describe("VolumeCompositor", () => {
     expect(Math.abs(pixel(bytes, 40, 40)[3]! - glow(2))).toBeLessThanOrEqual(2);
     // Elsewhere level 1 stands in: pixel 8 is at world x -0.73, level 1's voxel 2.125, value 2.125/16.
     expect(Math.abs(pixel(bytes, 8, 8)[3]! - glow((2 * 2.125) / 16))).toBeLessThanOrEqual(2);
+    atlas.destroy();
+  });
+
+  it("lets a stand-in go for a brick asked for, when a coarser one can stand in instead", async () => {
+    const device = await getDevice();
+    // Three slots: the coarsest brick, one at level 1 and one of its children.
+    const atlas = new BrickAtlas(device, { dims: [N, N, N], levels: 3, brick: [8, 8, 8], channels: 1, slots: [3, 1, 1] });
+    const brick = new Float32Array(512).fill(1);
+    for (const id of [
+      { level: 2, x: 0, y: 0, z: 0 },
+      { level: 1, x: 0, y: 0, z: 0 },
+      { level: 0, x: 0, y: 0, z: 0 },
+    ])
+      expect(atlas.put(id, brick, [8, 8, 8])).toBe(true);
+    // Its sibling is asked for too: level 1 stands in for it, and is the only slot that can go.
+    atlas.show([
+      { level: 0, x: 0, y: 0, z: 0 },
+      { level: 0, x: 1, y: 0, z: 0 },
+    ]);
+    expect(atlas.put({ level: 0, x: 1, y: 0, z: 0 }, brick, [8, 8, 8])).toBe(true);
+    expect(atlas.has({ level: 1, x: 0, y: 0, z: 0 })).toBe(false);
     atlas.destroy();
   });
 

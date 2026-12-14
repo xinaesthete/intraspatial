@@ -227,12 +227,14 @@ function cameraOf(viewport: Viewport): Camera {
   };
 }
 
-/** The finest selection whose bricks fit `slots`, coarsening everything a level at a time (as
- *  `selectWithinBudget` does for bytes); an error when even the coarsest does not. */
+/** The finest selection whose bricks finer than the coarsest level (which has slots of its own)
+ *  fit `slots`, coarsening everything a level at a time (as `selectWithinBudget` does for bytes);
+ *  an error when even the coarsest does not. */
 function selectInSlots(ms: Multiscale, cam: Camera, slots: number, q: number): Result<Selection> {
+  const coarsest = ms.levelCount - 1;
   for (let minLevel = 0; minLevel < ms.levelCount; minLevel++) {
     const picked = select(ms, cam, { q, minLevel });
-    if (picked.chunks.length <= slots) return { ok: true, value: picked };
+    if (picked.chunks.filter((c) => c.id.level < coarsest).length <= slots) return { ok: true, value: picked };
   }
   return { ok: false, error: "out of memory" };
 }

@@ -451,10 +451,10 @@ fn light_through(s: u32, c: u32, level: f32, p: vec3<f32>) -> f32 {
 }
 
 /** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
- *  is the pixel's point (see \`Out\`). */
+ *  that shows at all is the pixel's point (see \`Out\`). */
 fn lay_shell(which: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
   let level = u.levels[which];
-  if ((*hit).w == 0.0) {
+  if ((*hit).w == 0.0 && level.color.a > 0.0) {
     *hit = vec4<f32>(p, f32(which + 1u));
   }
   var shade = 1.0;
