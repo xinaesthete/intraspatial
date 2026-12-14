@@ -61,7 +61,11 @@ export function pointFromReadings(readings: readonly PointReading[], pos?: reado
 }
 
 const sameOptions = (a: CompositorOptions, b: CompositorOptions) =>
-  a.shading === b.shading && a.maxSteps === b.maxSteps && a.resolution === b.resolution;
+  a.shading === b.shading &&
+  a.maxSteps === b.maxSteps &&
+  a.resolution === b.resolution &&
+  a.scatter === b.scatter &&
+  (a.light ?? []).join() === (b.light ?? []).join();
 
 export class DeckVolumeCompositor {
   private readonly compositor: VolumeCompositor;

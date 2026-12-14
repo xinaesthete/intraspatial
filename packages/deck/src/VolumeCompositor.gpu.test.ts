@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { BrickAtlas, type BrickId } from "./BrickAtlas";
 import {
   type CompositorLeftOut,
+  type CompositorOptions,
   type CompositorPoint,
   type CompositorView,
   type DenseFieldSource,
@@ -70,6 +71,7 @@ async function composite(
   resolution = 1,
   /** Asked after the draw, before the compositor is destroyed. */
   read?: (compositor: VolumeCompositor) => Promise<void>,
+  options: CompositorOptions = {},
 ): Promise<Uint8Array> {
   const device = await getDevice();
   const color = device.createTexture({
@@ -94,7 +96,7 @@ async function composite(
   device.queue.submit([clear.finish()]);
 
   const compositor = new VolumeCompositor(device);
-  compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0, resolution });
+  compositor.draw({ color, depth: depthTexture }, views, sources, { shading: 0, resolution, ...options });
   await read?.(compositor);
 
   const bytesPerRow = SIZE * 4;
@@ -429,6 +431,30 @@ describe("VolumeCompositor", () => {
     expect(strong.point?.cloud).toEqual({ source: 0 });
     // Found within its step (here 0.0625 long), not at the step's end.
     expect(Math.abs(strong.point!.position[2] - (1 - Math.LN2 / 4))).toBeLessThan(0.005);
+    field.destroy();
+  });
+
+  it("lets light through a thin slab and not a thick one, when light goes through shells", async () => {
+    const device = await getDevice();
+    // A slab with its face toward the viewer at z = 27: 4 voxels deep on the left half, 20 on the
+    // right. Lit from straight behind, so light reaching the face has come through the slab.
+    const data = new Float32Array(N * N * N);
+    for (let z = 0; z < N; z++)
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (z <= 27 && z >= (x < N / 2 ? 24 : 8)) data[x + N * (y + N * z)] = 1;
+    const field = upload(device, data);
+    const sources = [source(field, [{ value: 0.5, color: RED }])];
+    const red = async (options: CompositorOptions) => {
+      const bytes = await composite(sources, 1, [WHOLE], 1, undefined, options);
+      return { thin: pixel(bytes, 16, 32)[0]!, thick: pixel(bytes, 48, 32)[0]! };
+    };
+    const off = await red({});
+    expect(Math.abs(off.thin - off.thick)).toBeLessThanOrEqual(2);
+    const lit = await red({ scatter: 4, light: [0, 0, -1] });
+    expect(lit.thin).toBeGreaterThan(lit.thick + 20);
+    // Lit from the viewer's side instead, the near face of the thick slab is in full light (its far
+    // face, seen through it, is the one the slab now darkens).
+    const front = await red({ scatter: 4, light: [0, 0, 1] });
+    expect(front.thick).toBeGreaterThan(lit.thick + 20);
     field.destroy();
   });
 

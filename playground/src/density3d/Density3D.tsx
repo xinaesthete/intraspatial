@@ -222,6 +222,8 @@ export function Density3D() {
   const [showDots, setShowDots] = useState(true);
   const [look, setLook] = useState<"translucent" | "opaque">("translucent");
   const [shells, setShells] = useState(2);
+  // How far light travels inside a shell, in the field's small cubes; 0: off.
+  const [scatter, setScatter] = useState(6);
 
   const sd = useSpatialData(storeUrl);
   const pointsNames = useMemo(() => (sd.value ? listPointsElements(sd.value) : []), [sd.value]);
@@ -352,7 +354,7 @@ export function Density3D() {
     onPointerMove,
     onPointerLeave,
     pointUnder,
-  } = useVolumeCompositor(device, volumes);
+  } = useVolumeCompositor(device, volumes, { scatter });
   // Turning is about what is under the pointer: the first translucent shell, else a molecule's
   // sphere (both read back from the compositor). Where there is neither, the molecule nearest the
   // pointer. Zoom and pan hold the point under the pointer itself, at the same depth.
@@ -539,6 +541,16 @@ export function Density3D() {
             </select>
           </label>
           {look === "translucent" && (
+            <Range
+              label={scatter > 0 ? `Light through the shells: ${scatter.toFixed(1)} small cubes` : "Light through the shells: off"}
+              value={scatter}
+              min={0}
+              max={24}
+              step={0.5}
+              onChange={setScatter}
+            />
+          )}
+          {look === "translucent" && (
             <label>
               Shells per gene
               <select value={shells} onChange={(e) => setShells(Number(e.target.value))}>
@@ -637,6 +649,12 @@ export function Density3D() {
               cut into small cubes, and in each one the influences of the gene's molecules are added up. That total is high where molecules
               are crowded. The surface is the skin where the total equals the level: inside it the gene is denser than the level, outside it
               sparser. Raising the level shrinks the surfaces onto the most crowded places.
+            </Explain>
+            <Explain title="Light through the shells" math={String.raw`\text{light reaching a point} = e^{-d/\ell}`}>
+              The shells are lit as if they were wax, by a lamp above, to the left and a little behind them. From each point of a shell the
+              drawing looks toward the lamp and measures d, how far that path runs inside the gene's dense places; ℓ is the slider, how far
+              light gets before it is down to about a third. Thin lobes and edges glow, thick cores go dark, and a lobe behind another is in
+              its shadow, so thickness and which shell is in front can be read from the light.
             </Explain>
             <Explain title="The two kinds of level">
               "Times each gene's own average" compares a gene with itself: at 4×, the surface encloses places where that gene is four times

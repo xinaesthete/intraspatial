@@ -33,7 +33,7 @@ export const COMPOSITOR_MAX_SOURCES = 4;
 /** Levels (shells) across all fields. */
 export const COMPOSITOR_MAX_LEVELS = 8;
 /** Bytes of the uniform block: frame (112) + boxes (4 × 32) + levels (8 × 32) + image (192). */
-export const COMPOSITOR_UNIFORM_BYTES = 112 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32 + 192;
+export const COMPOSITOR_UNIFORM_BYTES = 128 + COMPOSITOR_MAX_SOURCES * 32 + COMPOSITOR_MAX_LEVELS * 32 + 192;
 /** The point texture's w where the image's glow, not a shell, was met first (see `Out`). */
 export const COMPOSITOR_CLOUD = COMPOSITOR_MAX_LEVELS + 1;
 /** Voxels along each edge of a brick, the unit of empty-space skipping. */
@@ -114,6 +114,9 @@ struct Frame {
   march: vec4<f32>,
   /** Framebuffer pixels per pixel marched, along x and y: 1 at full resolution, more for a preview. */
   scale: vec4<f32>,
+  /** Toward the light, in the fields' coordinates (unit length); and how far light reaches inside a
+   *  shell before falling to 1/e, in the field's voxels (0: no light through shells). */
+  light: vec4<f32>,
 };
 /** The box one to four fields share, one per channel of its texture. */
 struct Box {
@@ -177,6 +180,8 @@ struct Uniforms {
 const NO_END = 1e30;
 const BRICK = ${COMPOSITOR_BRICK}.0;
 const CLOUD = ${COMPOSITOR_CLOUD}.0;
+/** Samples toward the light from each shell met, when light goes through shells. */
+const LIGHT_SAMPLES = 8u;
 /** The least opacity a glow lays for its pixel to have a point. */
 const FAINT = 0.05;
 
@@ -409,6 +414,21 @@ fn clear_until(p0: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
 
 /** Lays shell \`which\`, met at p on its field, under what is already in front. The first shell met
  *  is the pixel's point (see \`Out\`). */
+/** Light through a shell: how much of the light reaches p, through what lies inside the level between
+ *  p and the light, out to three times the reach. 1 where nothing is in the way; thin lobes and edges
+ *  let more through than thick cores. Samples count as inside by how far above the level they are,
+ *  over a tenth of it, so the answer is smooth. */
+fn light_through(s: u32, c: u32, level: f32, p: vec3<f32>) -> f32 {
+  let reach = u.frame.light.w * u.boxes[s].origin.w;
+  let ds = 3.0 * reach / f32(LIGHT_SAMPLES);
+  var inside = 0.0;
+  for (var i = 0u; i < LIGHT_SAMPLES; i = i + 1u) {
+    let v = channel(box_value(s, p + u.frame.light.xyz * ((f32(i) + 0.5) * ds)), c);
+    inside = inside + clamp((v - level) / max(0.1 * abs(level), 1e-12) + 0.5, 0.0, 1.0);
+  }
+  return exp(-inside * ds / reach);
+}
+
 fn lay_shell(which: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f32>>, hit: ptr<function, vec4<f32>>) {
   let level = u.levels[which];
   if ((*hit).w == 0.0) {
@@ -427,6 +447,11 @@ fn lay_shell(which: u32, p: vec3<f32>, dir: vec3<f32>, acc: ptr<function, vec4<f
     // Lit from the viewer, on whichever side of the shell faces them.
     let facing = select(abs(dot(normalize(slope), dir)), 1.0, dot(slope, slope) < 1e-20);
     shade = mix(1.0, 0.3 + 0.7 * facing, u.frame.march.y);
+  }
+  if (u.frame.light.w > 0.0) {
+    // Light that came through the field to this point, over a little from all round.
+    let through = light_through(u32(level.at.y), u32(level.at.z), level.at.x, p);
+    shade = shade * (0.25 + 0.9 * through);
   }
   let a = level.color.a;
   let c = level.color.rgb * shade * a;

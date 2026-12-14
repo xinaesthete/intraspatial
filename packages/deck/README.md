@@ -183,6 +183,9 @@ the view moves the march runs at half resolution, and one full frame follows onc
 `pointUnder` (the first shell, else where the glow is half opaque, else deck's opaque surface) and
 `VolumeCompositor.leftOut` (what the last draw had no room for) are for the host's picking and UI.
 
+Options to `set`: `shading`, `maxSteps`, `resolution`, and `scatter` (with `light`), which lets light through the
+shells as if they were wax: thin parts glow, thick cores and lobes behind others darken.
+
 OrbitView (non-geospatial coordinates) only. `device` is deck's `GPUDevice`, as for the layers.
 
 ## Development

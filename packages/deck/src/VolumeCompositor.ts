@@ -102,6 +102,13 @@ export interface CompositorOptions {
    *  over the framebuffer. Cheaper by about the square; soft, and shells bleed about a pixel of
    *  the preview over the edges of opaque surfaces. For while the view is moving. Default 1. */
   readonly resolution?: number;
+  /** Light through the shells, as if they were wax: how far light travels inside a level before
+   *  falling to 1/e, in the field's voxels. Thin parts glow, thick cores and what lies behind other
+   *  lobes darken. 0 or unset: off. Costs eight samples per shell met. */
+  readonly scatter?: number;
+  /** Toward the light, in view space (x right, y up, z toward the viewer), for `scatter`. Default
+   *  upper left and behind the scene, so light shows through: [-0.4, 0.6, -0.7]. */
+  readonly light?: readonly [number, number, number];
 }
 
 /** What is under a pixel of the last draw (`readPoint`). */
@@ -546,15 +553,41 @@ function packUniforms(
   out.set(view.rect, 16);
   out.set([options.maxSteps ?? 1024, options.shading ?? 1, boxes.length, levels.length], 20);
   out.set([scale[0], scale[1], 0, 0], 24);
+  out.set([...lightInFields(view.viewProjectionMatrix, options.light ?? DEFAULT_LIGHT), Math.max(0, options.scatter ?? 0)], 28);
   boxes.forEach((b, i) => {
-    out.set([b.origin[0], b.origin[1], b.origin[2], b.voxel, b.dims[0], b.dims[1], b.dims[2], b.fields.length], 28 + i * 8);
+    out.set([b.origin[0], b.origin[1], b.origin[2], b.voxel, b.dims[0], b.dims[1], b.dims[2], b.fields.length], 32 + i * 8);
   });
-  const levelsAt = 28 + COMPOSITOR_MAX_SOURCES * 8;
+  const levelsAt = 32 + COMPOSITOR_MAX_SOURCES * 8;
   levels.forEach(({ level, box, channel }, i) => {
     const [r, g, b, a = 255] = level.color;
     out.set([r / 255, g / 255, b / 255, a / 255, level.value, box, channel, 0], levelsAt + i * 8);
   });
   if (image) packImage(out.subarray(levelsAt + COMPOSITOR_MAX_LEVELS * 8), image);
+}
+
+const DEFAULT_LIGHT: readonly [number, number, number] = [-0.4, 0.6, -0.7];
+
+/** A view-space direction (x right, y up, z toward the viewer) in the fields' coordinates, unit
+ *  length. The view-projection's first two rows are the screen's right and up; which way their cross
+ *  product points (toward or away from the viewer) is settled by which way depth goes along it. */
+function lightInFields(m: ArrayLike<number>, light: readonly [number, number, number]): [number, number, number] {
+  const unit = (v: number[]) => {
+    const n = Math.hypot(...v) || 1;
+    return v.map((x) => x / n);
+  };
+  const at = (i: number) => m[i] ?? 0;
+  const right = unit([at(0), at(4), at(8)]);
+  const up = unit([at(1), at(5), at(9)]);
+  const across = [
+    right[1]! * up[2]! - right[2]! * up[1]!,
+    right[2]! * up[0]! - right[0]! * up[2]!,
+    right[0]! * up[1]! - right[1]! * up[0]!,
+  ];
+  const depth = (v: number[]) =>
+    (at(2) * v[0]! + at(6) * v[1]! + at(10) * v[2]! + at(14)) / (at(3) * v[0]! + at(7) * v[1]! + at(11) * v[2]! + at(15));
+  const toward = depth(across) < depth([0, 0, 0]) ? across : across.map((x) => -x);
+  const [x, y, z] = light;
+  return unit([0, 1, 2].map((i) => x * right[i]! + y * up[i]! + z * toward[i]!)) as [number, number, number];
 }
 
 /** The image's part of the uniforms (`Image` in `compositorWgsl.ts`). Channels past the atlas's, or
