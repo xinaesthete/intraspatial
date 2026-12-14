@@ -22,6 +22,8 @@ import { OrbitController } from "@deck.gl/core";
  * `unproject`: pixels and a depth → the world point there.
  */
 export interface Projector {
+  /** The view's id, where there is one: which view a picker is asked about. */
+  readonly id?: string;
   project(xyz: number[]): number[];
   unproject?(xyz: number[]): number[];
 }
@@ -82,12 +84,16 @@ function withPivot(Base: OrbitStateClass): OrbitStateClass {
 
 type Pickers = { getPivot?: PivotPicker; getAnchor?: PivotPicker };
 type SetPropsArg = Parameters<OrbitController["setProps"]>[0];
+type ControllerEvent = Parameters<OrbitController["handleEvent"]>[0];
 
 /**
  * Use as a view's controller: `controller: { type: PivotOrbitController, getPivot, getAnchor }`.
  * Without them, or when they return null, this is deck's OrbitController.
  */
 export class PivotOrbitController extends OrbitController {
+  /** Where the button went down, during the `panstart` that turns it into a drag. */
+  private pressed: number[] | null = null;
+
   constructor(...args: ConstructorParameters<typeof OrbitController>) {
     super(...args);
     this.ControllerState = withPivot(this.ControllerState);
@@ -105,8 +111,27 @@ export class PivotOrbitController extends OrbitController {
 
   override setProps(props: SetPropsArg & { pickPivot?: PickPivot }): void {
     // Passed on to the state's constructor, as deck passes its own `unproject3D`.
-    props.pickPivot = (pos) => this.pick("getPivot", pos);
+    props.pickPivot = (pos) => this.pick("getPivot", this.pressed ?? pos);
     super.setProps(props);
+  }
+
+  /** deck starts a rotation at `panstart`, which comes once the pointer has moved far enough to be a
+   *  drag, and gives the position there. The pivot is what was under the pointer when the button
+   *  went down: the event's position less the distance moved since. Under a CSS scale, mjolnir
+   *  divides the position by the scale but not the distance, so that is divided here too. */
+  override handleEvent(event: ControllerEvent): boolean {
+    if (event.type !== "panstart" || !("deltaX" in event)) return super.handleEvent(event);
+    const { x, y } = this.props;
+    const root = "rootElement" in event ? event.rootElement : undefined;
+    const box = root?.getBoundingClientRect();
+    const sx = (box && root && box.width / root.offsetWidth) || 1;
+    const sy = (box && root && box.height / root.offsetHeight) || 1;
+    this.pressed = [event.offsetCenter.x - event.deltaX / sx - x, event.offsetCenter.y - event.deltaY / sy - y];
+    try {
+      return super.handleEvent(event);
+    } finally {
+      this.pressed = null;
+    }
   }
 }
 
