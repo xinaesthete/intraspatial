@@ -27,7 +27,7 @@
 // threads, which is over the cap and fails SILENTLY as a no-op), and `copyBufferToTexture`'s
 // 256-byte `bytesPerRow` alignment.
 
-import { writeView } from "../device";
+import { grownSize, writeView } from "../device";
 import type { LeaseToken, ResidentBuffer, ResidentTexture } from "../graph/handle";
 
 /** Bit width of one stored sample in the source planes. Unsigned integers only — the dtypes
@@ -215,7 +215,7 @@ const scratchByDevice = new WeakMap<GPUDevice, { buffer: GPUBuffer; bytes: numbe
 function scratch(device: GPUDevice, bytes: number): GPUBuffer {
   const held = scratchByDevice.get(device);
   if (held && held.bytes >= bytes) return held.buffer;
-  const size = Math.max(bytes, (held?.bytes ?? 0) * 2, 256);
+  const size = grownSize(device, "assembleTile:f32Scratch", bytes, held?.bytes ?? 0);
   const buffer = device.createBuffer({
     label: "assembleTile:f32Scratch",
     size,

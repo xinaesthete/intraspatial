@@ -29,7 +29,7 @@ import tgpu from "typegpu";
 import * as d from "typegpu/data";
 import type { ChannelCloud, GramParams, GramResult } from "#src/spatial/gram";
 import { EPANECHNIKOV, kernelCode, roughness } from "#src/spatial/kernels";
-import { checkBindingSize, deviceScoped, perDevice, sized, submitDispatch } from "../device";
+import { checkBindingSize, deviceScoped, grownSize, perDevice, sized, submitDispatch } from "../device";
 import { ensureHalfTex, halfNarrower } from "../halfTexture";
 import { scratchTexture } from "../scratchTexture";
 import { KERNEL_WGSL } from "./kernelWgsl";
@@ -271,8 +271,7 @@ function ensureBuf(device: GPUDevice, key: string, floats: number, usage: number
   if (got && got.cap >= floats) return got.buf;
   // Grow by doubling, but never past the device's largest buffer: an over-size createBuffer gives
   // an invalid buffer and every dispatch that binds it silently does nothing.
-  const largest = Math.floor(device.limits.maxBufferSize / 4);
-  const cap = Math.max(floats, Math.min((got?.cap ?? 0) * 2, largest), 4);
+  const cap = grownSize(device, `gramMatrix:${key}`, floats * 4, (got?.cap ?? 0) * 4, 16) / 4;
   const buf = device.createBuffer({ label: `gramMatrix:${key}`, size: cap * 4, usage });
   bufPool.set(key, { buf, cap });
   return buf;
@@ -307,7 +306,7 @@ function ensureReadback(device: GPUDevice, root: Root, key: string, floats: numb
   const readbacks = readbackPools(device);
   const got = readbacks.get(key);
   if (got && got.cap >= floats) return got;
-  const cap = Math.max(floats, (got?.cap ?? 0) * 2, 4);
+  const cap = grownSize(device, `gramMatrix:${key}`, floats * 4, (got?.cap ?? 0) * 4, 16) / 4;
   const raw = device.createBuffer({
     label: `gramMatrix:${key}`,
     size: cap * 4,

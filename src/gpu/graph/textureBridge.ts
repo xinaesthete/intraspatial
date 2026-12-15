@@ -14,7 +14,7 @@
 // Raw WGSL rather than TGSL deliberately: `i / w` on u32 operands is honest integer division here,
 // where the TGSL transpiler turns it into float division and silently scrambles the row index (see
 // splatDensity's own de-pad for the bug that caused).
-import { deviceScoped, perDevice, sized } from "../device";
+import { deviceScoped, grownSize, perDevice, sized } from "../device";
 import type { ResidentTexture } from "./handle";
 
 const WG = 64;
@@ -84,7 +84,7 @@ const stagings = perDevice((): { buf?: GPUBuffer; bytes: number } => ({ bytes: 0
 function ensureStaging(device: GPUDevice, bytes: number): GPUBuffer {
   const s = stagings(device);
   if (s.buf && s.bytes >= bytes) return s.buf;
-  s.bytes = Math.max(bytes, s.bytes * 2, 256);
+  s.bytes = grownSize(device, "textureBridge:staging", bytes, s.bytes);
   s.buf = device.createBuffer({
     label: "textureBridge:staging",
     size: s.bytes,

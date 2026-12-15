@@ -92,7 +92,7 @@ import {
   SWAP_BETWEEN,
   SWAP_BURN_IN,
 } from "#src/spatial/quadratCorrelation";
-import { checkBindingSize, dispatchGrid, getDevice, MAX_WORKGROUPS_PER_DIM, sized } from "../device";
+import { checkBindingSize, dispatchGrid, getDevice, grownSize, MAX_WORKGROUPS_PER_DIM, sized } from "../device";
 import { FEISTEL_WGSL, feistelDomain } from "./feistelWgsl";
 
 /** Shuffles resident on the device at once. Bounds the count buffer (B·K·Q u32) and every dispatch,
@@ -509,7 +509,7 @@ const bufPool = new Map<string, { buf: GPUBuffer; cap: number }>();
 function ensureBuf(device: GPUDevice, key: string, bytes: number, usage: number): GPUBuffer {
   const got = bufPool.get(key);
   if (got && got.cap >= bytes) return got.buf;
-  const cap = Math.max(bytes, (got?.cap ?? 0) * 2, 256);
+  const cap = grownSize(device, `quadratCorrelation:${key}`, bytes, got?.cap ?? 0);
   const buf = device.createBuffer({ label: `quadratCorrelation:${key}`, size: cap, usage });
   bufPool.set(key, { buf, cap });
   return buf;
@@ -520,7 +520,7 @@ const readbacks = new Map<string, { raw: GPUBuffer; wrap: ReturnType<Root["creat
 function ensureReadback(device: GPUDevice, root: Root, key: string, floats: number) {
   const got = readbacks.get(key);
   if (got && got.cap >= floats) return got;
-  const cap = Math.max(floats, (got?.cap ?? 0) * 2, 4);
+  const cap = grownSize(device, `quadratCorrelation:${key}`, floats * 4, (got?.cap ?? 0) * 4, 16) / 4;
   const raw = device.createBuffer({
     label: `quadratCorrelation:${key}`,
     size: cap * 4,

@@ -22,7 +22,7 @@ import * as d from "typegpu/data";
 import * as std from "typegpu/std";
 import { latticeFor } from "#src/spatial/bucketGrid";
 import type { CellCloud, TcmParams } from "#src/spatial/tcm";
-import { getDevice, writeView } from "../device";
+import { getDevice, grownSize, writeView } from "../device";
 import { typegpuComputePipeline } from "../typegpuPipeline";
 import { encodeGridIndex, type GridIndexCtx, getGridIndexCtx } from "./gridIndex";
 
@@ -238,7 +238,7 @@ const f32Pool = new Map<string, { buf: ReturnType<typeof mkF32>; cap: number }>(
 function ensureF32(root: Root, key: string, n: number) {
   const got = f32Pool.get(key);
   if (got && got.cap >= n) return got.buf;
-  const cap = Math.max(n, (got?.cap ?? 0) * 2, 1);
+  const cap = grownSize(root.device, `tcm:${key}`, n * 4, (got?.cap ?? 0) * 4, 4) / 4;
   const buf = mkF32(root, cap, `tcm:${key}`);
   f32Pool.set(key, { buf, cap });
   return buf;

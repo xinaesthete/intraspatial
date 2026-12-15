@@ -25,6 +25,7 @@
 //     pools it — which is what TypeGPU's `.read()` already does internally, and what
 //     splatDensity.ts:111-114 records crashing the vitest worker when done by hand.
 
+import { checkBufferSize } from "../device";
 import { forgetPositions } from "../spatial/positions";
 import type { LeaseToken, ResidentBuffer, ResidentTexture, TextureLeaseToken } from "./handle";
 
@@ -94,9 +95,18 @@ export class BufferPool {
   }
 
   /** Lease a buffer of at least `byteLength` bytes. The returned `ResidentBuffer` records the
-   *  *logical* length; the physical buffer is the bucketed capacity and may be larger. */
+   *  *logical* length; the physical buffer is the bucketed capacity and may be larger.
+   *
+   *  A bucket past `maxBufferSize` would be an invalid buffer (silence: every copy and dispatch
+   *  through it does nothing), so a length whose bucket is too large gets a buffer of exactly its
+   *  own size, rounded to 4, and a length past the limit itself is refused. On `getDevice()`'s
+   *  device the limit is a power of two and the first case never arises. */
   lease(byteLength: number, usage: number = residentUsage()): ResidentBuffer {
-    const capacity = bucket(Math.max(1, byteLength));
+    let capacity = bucket(Math.max(1, byteLength));
+    if (capacity > this.device.limits.maxBufferSize) {
+      checkBufferSize(this.device, "BufferPool", byteLength);
+      capacity = Math.min(Math.ceil(byteLength / 4) * 4, this.device.limits.maxBufferSize);
+    }
     const slot = BufferPool.slot(usage, capacity);
     const list = this.free.get(slot);
     let buffer = list?.pop();
