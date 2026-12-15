@@ -4,7 +4,7 @@ import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
 import type { ChunkId, LevelTransform, Loader, Multiscale, Tile } from "#src/datasource/types";
 import { getDevice, readBackBytes } from "#src/gpu/device";
-import { adapterLimits, DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
+import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
 import { domainContains, type PolygonDomain, polygonDomain } from "#src/spatial/domain";
 import {
   type ZonalChannelData,
@@ -187,10 +187,8 @@ describe("zonal GPU", () => {
     const bytes = R * bins * 4;
     expect(bytes, "the binding must actually pass the default limit").toBeGreaterThan(DEFAULT_BINDING_LIMIT);
     // CI's lavapipe offers only the default 128 MiB, so there the shape cannot fit (the next test
-    // covers the refusal); a Mac's Dawn adapter offers 4 GiB.
-    if ((await adapterLimits()).maxStorageBufferBindingSize < bytes)
-      ctx.skip("this adapter offers no more than WebGPU's default binding limit");
-    expect(device.limits.maxStorageBufferBindingSize).toBeGreaterThanOrEqual(bytes);
+    // covers the refusal); on a Mac, Dawn's adapter gives `getDevice()` 1 GiB.
+    if (device.limits.maxStorageBufferBindingSize < bytes) ctx.skip("this device's binding limit cannot fit the shape");
     // A small scene whose regions 1..6 become the LAST six of the 33,808, so their rows sit at the
     // end of the binding, beyond 128 MiB.
     const small = 6;

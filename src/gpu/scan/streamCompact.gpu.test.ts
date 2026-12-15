@@ -186,8 +186,8 @@ describe("streamCompactGpu", () => {
     // readback returns whatever the pooled buffer held from the PREVIOUS call. Measured
     // before the fix: a 33M-row compaction after a 20M one reported 3,913,615 passing rows
     // (the 20M answer) in 7 ms, with the right shape and the wrong number.
-    // On a device at WebGPU's default 128 MiB, since `getDevice()`'s own limit (2 GiB here) would
-    // need a 512 MiB mask to cross.
+    // On a device at WebGPU's default 128 MiB, since `getDevice()`'s own limit (1 GiB here) would
+    // need a 256 MiB mask to cross.
     const device = await defaultLimitsDevice();
     const maxRows = Math.floor(device.limits.maxStorageBufferBindingSize / 4);
     expect(maxRows).toBe(DEFAULT_BINDING_LIMIT / 4);

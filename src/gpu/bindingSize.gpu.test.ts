@@ -61,7 +61,7 @@ describe("checkBindingSize", () => {
   it("gets the adapter's own limits from getDevice(), floored to powers of two", async () => {
     const device = await getDevice();
     // `getDevice()` asks for `bufferLimits(adapter.limits)`. The Dawn adapter on a Mac reports
-    // 4294967295, which floors to 2^31; CI's lavapipe offers only the 128 MiB default, which it
+    // 4294967295, which gives 2 GiB per buffer and 1 GiB per binding; CI's lavapipe offers only the 128 MiB default, which it
     // keeps. A power of two is what keeps the Tier-2 pool's buckets from rounding a legal size past
     // the limit — re-read `sized`'s note if this changes.
     const want = bufferLimits(await adapterLimits());

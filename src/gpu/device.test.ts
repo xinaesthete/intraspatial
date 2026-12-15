@@ -11,10 +11,10 @@ describe("bufferLimits", () => {
     // What the Dawn adapter here reports for both: neither a power of two nor a multiple of 4.
     expect(bufferLimits({ maxBufferSize: 4294967295, maxStorageBufferBindingSize: 4294967295 })).toEqual({
       maxBufferSize: 2 * GiB,
-      maxStorageBufferBindingSize: 2 * GiB,
+      maxStorageBufferBindingSize: GiB,
     });
-    expect(bufferLimits({ maxBufferSize: 3 * GiB, maxStorageBufferBindingSize: 1.5 * GiB })).toEqual({
-      maxBufferSize: 2 * GiB,
+    expect(bufferLimits({ maxBufferSize: 6 * GiB, maxStorageBufferBindingSize: 1.5 * GiB })).toEqual({
+      maxBufferSize: 4 * GiB,
       maxStorageBufferBindingSize: GiB,
     });
   });
@@ -26,15 +26,26 @@ describe("bufferLimits", () => {
     });
   });
 
-  it("caps the binding at 2 GiB and the buffer at 4 GiB, and never lets the binding pass the buffer", () => {
+  it("caps the binding at 2 GiB and the buffer at 4 GiB", () => {
     expect(bufferLimits({ maxBufferSize: 64 * GiB, maxStorageBufferBindingSize: 64 * GiB })).toEqual({
       maxBufferSize: 4 * GiB,
       maxStorageBufferBindingSize: 2 * GiB,
     });
+  });
+
+  it("keeps the binding at most half the buffer, so a pool doubling a legal binding stays a legal buffer", () => {
     expect(bufferLimits({ maxBufferSize: 256 * MiB, maxStorageBufferBindingSize: GiB })).toEqual({
       maxBufferSize: 256 * MiB,
-      maxStorageBufferBindingSize: 256 * MiB,
+      maxStorageBufferBindingSize: 128 * MiB,
     });
+    for (const [buffer, binding] of [
+      [4294967295, 4294967295],
+      [512 * MiB, 512 * MiB],
+      [64 * GiB, 64 * GiB],
+    ] as const) {
+      const got = bufferLimits({ maxBufferSize: buffer, maxStorageBufferBindingSize: binding });
+      expect(2 * got.maxStorageBufferBindingSize).toBeLessThanOrEqual(got.maxBufferSize);
+    }
   });
 });
 

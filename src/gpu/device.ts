@@ -67,9 +67,17 @@ const MAX_REQUESTED_BUFFER = 2 ** 32;
  *
  * Each is floored to a power of two, so the Tier-2 pool's power-of-two buckets still never round
  * a legal size past the limit (see `sized`) — Dawn reports 4294967295 for both, which is neither
- * a power of two nor a multiple of 4. They are capped (`MAX_REQUESTED_*`), and the binding never
- * exceeds the buffer. An adapter at the defaults gets the defaults. Asking for a limit allocates
- * nothing; it only stops the device refusing a large binding.
+ * a power of two nor a multiple of 4. They are capped (`MAX_REQUESTED_*`).
+ *
+ * The binding is at most half the buffer, as WebGPU's defaults are. The grow-only pools here
+ * (`ensureBuf` in `scan/prefixSum.ts`, `readBackBytes`' staging, …) grow to
+ * `max(request, 2 × capacity)`, and a request past the binding limit is refused first, so a
+ * capacity never passes twice the binding limit. With the buffer limit at twice the binding, that
+ * doubling stays a legal allocation; with both equal, a legal request could double into an invalid
+ * buffer that the pool would then hand out. On Dawn this gives 1 GiB per binding, 2 GiB per buffer.
+ *
+ * An adapter at the defaults gets the defaults. Asking for a limit allocates nothing; it only stops
+ * the device refusing a large binding.
  *
  * An adopted device (`adoptDevice`) keeps the limits its owner requested.
  */
@@ -78,7 +86,7 @@ export function bufferLimits(adapter: Pick<GPUSupportedLimits, "maxBufferSize" |
   maxStorageBufferBindingSize: number;
 } {
   const maxBufferSize = Math.min(floorPow2(adapter.maxBufferSize), MAX_REQUESTED_BUFFER);
-  const maxStorageBufferBindingSize = Math.min(floorPow2(adapter.maxStorageBufferBindingSize), MAX_REQUESTED_BINDING, maxBufferSize);
+  const maxStorageBufferBindingSize = Math.min(floorPow2(adapter.maxStorageBufferBindingSize), MAX_REQUESTED_BINDING, maxBufferSize / 2);
   return { maxBufferSize, maxStorageBufferBindingSize };
 }
 
@@ -275,7 +283,7 @@ export function submitDispatch(
  * and healthy — a killed dispatch is quicker than a real one.
  *
  * WebGPU's default limit is 128 MiB (2^27), i.e. ~33.5M f32. `getDevice()` asks for the
- * adapter's own limit instead (`bufferLimits`: 2 GiB on Dawn here); an adopted device has
+ * adapter's own limit instead (`bufferLimits`: 1 GiB on Dawn here); an adopted device has
  * whatever its owner asked for. Raising it is a device-wide decision, not one a kernel can take.
  *
  * The message is written for whoever is using the app, since that is who sees it: sizes in
