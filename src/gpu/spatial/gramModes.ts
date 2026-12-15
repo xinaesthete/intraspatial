@@ -32,7 +32,7 @@
 // so re-running the analysis cannot flip the map's colours (see that module).
 
 import type { Oklab } from "#src/color/oklab";
-import { compileShader, getDevice } from "../device";
+import { compileShader, getDevice, grownSize } from "../device";
 import type { GramMatrixGpuResult, ResidentRasters } from "./gramMatrix";
 import { whiteningMatrix } from "./gramTerrain";
 import { IMAGE_OVERLAY_WGSL, type ImageOverlay, overlayResources } from "./imageOverlayWgsl";
@@ -391,7 +391,7 @@ export async function paintGramModes(canvas: HTMLCanvasElement, res: GramMatrixG
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   if (!chanBuf || chanCap < chan.length) {
-    chanCap = Math.max(chan.length, chanCap * 2, 16);
+    chanCap = grownSize(device, "gramModes:channels", chan.length * 4, chanCap * 4, 64) / 4;
     chanBuf = device.createBuffer({
       label: "gramModes:channels",
       size: chanCap * 4,
@@ -399,7 +399,7 @@ export async function paintGramModes(canvas: HTMLCanvasElement, res: GramMatrixG
     });
   }
   if (!wandBuf || wandCap < wandData.length) {
-    wandCap = Math.max(wandData.length, wandCap * 2, 16);
+    wandCap = grownSize(device, "gramModes:wand", wandData.length * 4, wandCap * 4, 64) / 4;
     wandBuf = device.createBuffer({ label: "gramModes:wand", size: wandCap * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   }
   device.queue.writeBuffer(

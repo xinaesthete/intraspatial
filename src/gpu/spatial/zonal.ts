@@ -555,6 +555,15 @@ export function zonalByteSizes(bins: number, rows: number, channels: number): Re
   };
 }
 
+/**
+ * How a snapshot groups its parts into readbacks: all together while their sum fits one buffer of
+ * `maxBufferSize`, else one each. Indices into `sizes`, in order.
+ */
+export function snapshotGroups(sizes: readonly number[], maxBufferSize: number): number[][] {
+  const total = sizes.reduce((s, b) => s + b, 0);
+  return total <= maxBufferSize ? [sizes.map((_, i) => i)] : sizes.map((_, i) => [i]);
+}
+
 type Phase = "range" | "bin" | "collect";
 
 /**
@@ -873,21 +882,34 @@ export class ZonalAccumulator {
   private async snapshot(parts: readonly (readonly [GPUBuffer, number])[]): Promise<ArrayBuffer[]> {
     const dev = this.ctx.device;
     const p = pool(dev);
-    const total = parts.reduce((s, [, bytes]) => s + bytes, 0);
-    const scratch = p.lease(total);
+    // One scratch and one readback for every part, unless together they pass the largest buffer
+    // the device allows (each part alone fits: it is a buffer of this device). Then each part gets
+    // its own scratch; the copies still go in one submit, so the parts are one moment's state.
+    const groups = snapshotGroups(
+      parts.map(([, bytes]) => bytes),
+      dev.limits.maxBufferSize,
+    );
+    const scratches = groups.map((g) => p.lease(g.reduce((s, i) => s + parts[i]![1], 0)));
     try {
       const enc = dev.createCommandEncoder({ label: "zonal:snapshot" });
-      let o = 0;
-      for (const [buf, bytes] of parts) {
-        enc.copyBufferToBuffer(buf, 0, scratch.buffer, o, bytes);
-        o += bytes;
-      }
+      groups.forEach((g, k) => {
+        let o = 0;
+        for (const i of g) {
+          const [buf, bytes] = parts[i]!;
+          enc.copyBufferToBuffer(buf, 0, scratches[k]!.buffer, o, bytes);
+          o += bytes;
+        }
+      });
       dev.queue.submit([enc.finish()]);
-      const all = await readBackBytes(dev, "zonal:rb:snapshot", scratch.buffer, 0, total);
-      o = 0;
-      return parts.map(([, bytes]) => all.slice(o, (o += bytes)));
+      const out: ArrayBuffer[] = [];
+      for (const [k, g] of groups.entries()) {
+        const all = await readBackBytes(dev, `zonal:rb:snapshot:${k}`, scratches[k]!.buffer, 0, scratches[k]!.byteLength);
+        let o = 0;
+        for (const i of g) out[i] = all.slice(o, (o += parts[i]![1]));
+      }
+      return out;
     } finally {
-      p.release(scratch);
+      for (const s of scratches) p.release(s);
     }
   }
 

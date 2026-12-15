@@ -49,7 +49,7 @@ import {
   pcaBasis,
   pcaComponentCount,
 } from "#src/spatial/pca";
-import { getDevice, submitDispatch, writeView } from "../device";
+import { getDevice, grownSize, submitDispatch, writeView } from "../device";
 import { typegpuComputePipeline } from "../typegpuPipeline";
 
 /** Output tile edge, and the row block staged in workgroup memory. 16x16 = 256 threads,
@@ -221,7 +221,7 @@ const pool = new Map<string, { buf: F32Buf; cap: number }>();
 function ensure(root: Root, key: string, floats: number): F32Buf {
   const got = pool.get(key);
   if (got && got.cap >= floats) return got.buf;
-  const cap = Math.max(floats, (got?.cap ?? 0) * 2, 4);
+  const cap = grownSize(root.device, `pcaGpu:${key}`, floats * 4, (got?.cap ?? 0) * 4, 16) / 4;
   const buf = makeF32(root, cap, `pcaGpu:${key}`);
   pool.set(key, { buf, cap });
   return buf;

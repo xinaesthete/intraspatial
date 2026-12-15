@@ -47,7 +47,7 @@
 import { type KernelSpec, kernelCode, TOPHAT } from "#src/spatial/kernels";
 import type { CellCloud } from "#src/spatial/tcm";
 import type { TcmKernelParams } from "#src/spatial/tcmKernel";
-import { checkBindingSize, getDevice, perDevice, sized, writeView } from "../device";
+import { checkBindingSize, getDevice, grownSize, perDevice, sized, writeView } from "../device";
 import { type AxisView, type BoundAxis, bindAxis, packedAxes } from "./axisView";
 import { KERNEL_WGSL } from "./kernelWgsl";
 
@@ -633,7 +633,7 @@ export class TcmRenderer {
     if (!u.buf || u.buf.size < data.byteLength) {
       u.buf?.destroy();
       // Grown by doubling; bindings are sized to the call (`sized`), never to the buffer.
-      const size = Math.max(data.byteLength, (u.buf?.size ?? 0) * 2, 16);
+      const size = grownSize(this.device, `${this.label}:${name}`, data.byteLength, u.buf?.size ?? 0, 16);
       u.buf = this.device.createBuffer({ label: `${this.label}:${name}`, size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     }
     writeView(this.device.queue, u.buf, data);

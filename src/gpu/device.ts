@@ -323,6 +323,42 @@ export function formatByteSizes(a: number, b: number): [string, string] {
 }
 
 /**
+ * Refuse a buffer larger than the device allows. Over `maxBufferSize`, `createBuffer` returns an
+ * invalid buffer, and every copy, map or dispatch that touches it fails validation — silence, as
+ * `checkBindingSize` explains. The message is for whoever is using the app, as that one's is.
+ */
+export function checkBufferSize(device: GPUDevice, who: string, bytes: number): void {
+  const max = device.limits.maxBufferSize;
+  if (bytes > max) {
+    const [need, limit] = formatByteSizes(bytes, max);
+    throw new Error(
+      `${who}: needs ${need} in one GPU buffer, over this device's ${limit} buffer size limit. ` +
+        `Try again with less data at once (fewer items or a coarser resolution).`,
+    );
+  }
+}
+
+/**
+ * The size a grow-only pool should allocate to hold `bytes` when it holds `held`: at least double
+ * what it held (so a run of slowly growing requests allocates O(log n) times), but never past
+ * `maxBufferSize`.
+ *
+ * Every pool here grows like this, and unclamped doubling turns a legal request into an illegal
+ * buffer: holding 1 GiB + 4 B and asked for 1 GiB + 8 B, it asks for 2 GiB + 8 B, past a 2 GiB
+ * limit — and then caches that invalid buffer for every later call. `getDevice()` keeps the
+ * binding limit at half the buffer limit (`bufferLimits`), which saves pools fed only bound sizes,
+ * but not a readback larger than one binding, nor any pool on an adopted device whose owner asked
+ * for equal limits. Throws (`checkBufferSize`) if `bytes` itself is too large.
+ *
+ * Sizes stay multiples of 4 when `bytes` and `floor` are: the clamp rounds the limit down to 4.
+ */
+export function grownSize(device: GPUDevice, who: string, bytes: number, held: number, floor = 256): number {
+  checkBufferSize(device, who, bytes);
+  const max = device.limits.maxBufferSize;
+  return Math.max(bytes, Math.min(Math.max(held * 2, floor), max - (max % 4)));
+}
+
+/**
  * A buffer binding sized to **this call**, not to the pooled buffer behind it.
  *
  * Every pool in this repo is grow-only, and most grow by doubling, so `{ buffer }` on its own
@@ -428,7 +464,7 @@ async function readNow(device: GPUDevice, key: string, src: GPUBuffer, srcOffset
   const got = pool.get(key);
   let staging = got?.buf;
   if (!got || got.cap < bytes) {
-    const cap = Math.max(bytes, (got?.cap ?? 0) * 2, 256);
+    const cap = grownSize(device, `reading back ${key}`, bytes, got?.cap ?? 0);
     staging = device.createBuffer({ size: cap, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, label: key });
     pool.set(key, { buf: staging, cap });
   }

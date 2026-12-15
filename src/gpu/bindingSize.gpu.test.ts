@@ -13,7 +13,7 @@
 // watchdog and the 9th storage binding does not catch this one.
 import { describe, expect, it } from "vite-plus/test";
 import { adapterLimits, DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../test/support/defaultLimitsDevice";
-import { bufferLimits, checkBindingSize, getDevice, sized } from "./device";
+import { bufferLimits, checkBindingSize, getDevice, readBackBytes, sized } from "./device";
 
 describe("sized", () => {
   it("binds the requested length, not the buffer's capacity", async () => {
@@ -78,5 +78,45 @@ describe("checkBindingSize", () => {
     const device = await defaultLimitsDevice();
     expect(device.limits.maxStorageBufferBindingSize).toBe(DEFAULT_BINDING_LIMIT);
     expect(Math.floor(device.limits.maxStorageBufferBindingSize / 4)).toBe(33_554_432);
+  });
+});
+
+describe("readBackBytes staging", () => {
+  it("reads past half the buffer limit twice without growing staging into an invalid buffer (#106)", async () => {
+    // Staging grows by doubling: holding 128 MiB + 4 B and asked for 128 MiB + 8 B, it used to ask
+    // for 256 MiB + 8 B, past this device's 256 MiB limit. The copy into that invalid buffer and its
+    // map fail validation, so the read came back wrong or rejected.
+    const device = await defaultLimitsDevice();
+    const half = device.limits.maxBufferSize / 2;
+    expect(half).toBe(DEFAULT_BINDING_LIMIT);
+    const words = half / 4 + 2;
+    const src = device.createBuffer({
+      label: "staging-probe",
+      size: words * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    const marks = new Uint32Array(words);
+    for (let i = 0; i < words; i += 4099) marks[i] = i ^ 0x5a5a5a5a;
+    marks[words - 1] = 0xdeadbeef;
+    device.queue.writeBuffer(src, 0, marks.buffer, 0, marks.byteLength);
+    const wrong = (got: Uint32Array) => {
+      for (let i = 0; i < got.length; i++) if (got[i] !== marks[i]) return `word ${i}: got ${got[i]}, want ${marks[i]}`;
+      return undefined;
+    };
+    const first = new Uint32Array(await readBackBytes(device, "staging-probe", src, 0, half + 4));
+    expect(wrong(first)).toBeUndefined();
+    const second = new Uint32Array(await readBackBytes(device, "staging-probe", src, 0, half + 8));
+    expect(second.length).toBe(words);
+    expect(wrong(second)).toBeUndefined();
+    src.destroy();
+  });
+
+  it("refuses a read past the buffer limit, in readable units", async () => {
+    const device = await defaultLimitsDevice();
+    const src = device.createBuffer({ label: "tiny", size: 256, usage: GPUBufferUsage.COPY_SRC });
+    await expect(readBackBytes(device, "too-big", src, 0, device.limits.maxBufferSize + 4)).rejects.toThrow(
+      "reading back too-big: needs 268,435,460 bytes in one GPU buffer, over this device's 268,435,456 bytes buffer size limit.",
+    );
+    src.destroy();
   });
 });

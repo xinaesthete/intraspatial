@@ -22,7 +22,7 @@
 import tgpu from "typegpu";
 import * as d from "typegpu/data";
 import * as std from "typegpu/std";
-import { getDevice, MAX_WORKGROUPS_PER_DIM, sized } from "../device";
+import { getDevice, grownSize, MAX_WORKGROUPS_PER_DIM, sized } from "../device";
 import { rawBindGroup } from "../graph/residentBind";
 import { halfNarrower } from "../halfTexture";
 import { scratchTexture } from "../scratchTexture";
@@ -242,7 +242,7 @@ function getDepad(g: Gpu) {
 
 function ensurePts(g: Gpu, floats: number): GPUBuffer {
   if (g.ptsBuf && g.ptsCap >= floats) return g.ptsBuf;
-  g.ptsCap = Math.max(floats, g.ptsCap * 2, 3);
+  g.ptsCap = grownSize(g.device, "splatDensity:points", floats * 4, g.ptsCap * 4, 12) / 4;
   g.ptsBuf = g.device.createBuffer({
     label: "splatDensity:points",
     size: g.ptsCap * 4,
@@ -253,7 +253,7 @@ function ensurePts(g: Gpu, floats: number): GPUBuffer {
 
 function ensureReadback(g: Gpu, floats: number): void {
   if (g.rbWrap && g.rbCap >= floats) return;
-  g.rbCap = Math.max(floats, g.rbCap * 2, 1);
+  g.rbCap = grownSize(g.device, "splatDensity:readback", floats * 4, g.rbCap * 4, 4) / 4;
   g.rbRaw = g.device.createBuffer({
     label: "splatDensity:readback",
     size: g.rbCap * 4,

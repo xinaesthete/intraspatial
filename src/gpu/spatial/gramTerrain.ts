@@ -39,7 +39,7 @@
 
 import type { Oklab } from "#src/color/oklab";
 import { standardise, whiteningMatrix } from "#src/spatial/gram";
-import { compileShader, deviceScoped, getDevice, perDevice } from "../device";
+import { compileShader, deviceScoped, getDevice, grownSize, perDevice } from "../device";
 import type { GramMatrixGpuResult } from "./gramMatrix";
 import { IMAGE_OVERLAY_WGSL, type ImageOverlay, overlayResources } from "./imageOverlayWgsl";
 import { MARKER_WGSL } from "./markerWgsl";
@@ -320,7 +320,7 @@ let wandCap = 0;
 // in this directory works under.
 function ensure(device: GPUDevice, label: string, buf: GPUBuffer | undefined, cap: number, want: number, usage: number) {
   if (buf && cap >= want) return { buf, cap };
-  const grown = Math.max(want, cap * 2, 16);
+  const grown = grownSize(device, label, want * 4, cap * 4, 64) / 4;
   return { buf: device.createBuffer({ label, size: grown * 4, usage }), cap: grown };
 }
 

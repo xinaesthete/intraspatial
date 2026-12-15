@@ -40,7 +40,16 @@
 //     rows) is a validation error, i.e. silence. Every binding here carries an explicit
 //     `size` and `checkBindingSize` throws above the limit — see the note on the bind
 //     groups for the wrong answer that cost.
-import { checkBindingSize, compileShader, deviceScoped, dispatchGrid, MAX_WORKGROUPS_PER_DIM, perDevice, sized } from "../device";
+import {
+  checkBindingSize,
+  compileShader,
+  deviceScoped,
+  dispatchGrid,
+  grownSize,
+  MAX_WORKGROUPS_PER_DIM,
+  perDevice,
+  sized,
+} from "../device";
 
 // Re-exported: they live in `device.ts` because every kernel with a per-element dispatch needs
 // them, but this module and its tests were their first caller.
@@ -211,7 +220,7 @@ export function ensureBuf(device: GPUDevice, key: string, bytes: number, usage: 
   const pool = pools(device);
   const got = pool.get(key);
   if (got && got.cap >= bytes) return got.buf;
-  const cap = Math.max(bytes, (got?.cap ?? 0) * 2, 256);
+  const cap = grownSize(device, key, bytes, got?.cap ?? 0);
   const buf = device.createBuffer({ size: cap, usage, label: key });
   pool.set(key, { buf, cap });
   return buf;

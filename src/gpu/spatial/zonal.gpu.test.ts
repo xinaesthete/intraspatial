@@ -18,7 +18,7 @@ import {
   zonalHistogramCpu,
 } from "#src/spatial/zonal";
 import { denseRasterPlane, residentRasterPlane } from "./histogram";
-import { type ZonalTile, ZonalAccumulator, rasterisePolygonsResident, zonalHistogramGpu } from "./zonal";
+import { type ZonalTile, ZonalAccumulator, rasterisePolygonsResident, snapshotGroups, zonalHistogramGpu } from "./zonal";
 import { type TiledRaster, zonalStatsTiled } from "./zonalTiled";
 
 // GPU vs the f64 golden (`zonalHistogramCpu`): counts, CDF, totals and edges EXACTLY, moments to
@@ -201,6 +201,13 @@ describe("zonal GPU", () => {
     let before = 0;
     for (let i = 0; i < tail; i++) before += got.counts[i]!;
     expect(before).toBe(0);
+  });
+
+  it("snapshots in one readback while the parts fit one buffer, else one readback each", () => {
+    // #106: counts, totals, row accumulators, sums and edges each fit a buffer, but together they
+    // can pass `maxBufferSize`, and one scratch for all of them would be an invalid buffer.
+    expect(snapshotGroups([100, 20, 8], 128)).toEqual([[0, 1, 2]]);
+    expect(snapshotGroups([100, 20, 9], 128)).toEqual([[0], [1], [2]]);
   });
 
   it("refuses the same shape on a device at the default limit, in words an app user can read", async () => {
