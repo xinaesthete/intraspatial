@@ -12,8 +12,8 @@
 // produce zeroes: the non-zero assertion that catches the 65535 workgroup cap, the ~2 s
 // watchdog and the 9th storage binding does not catch this one.
 import { describe, expect, it } from "vite-plus/test";
-import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../test/support/defaultLimitsDevice";
-import { checkBindingSize, getDevice, sized } from "./device";
+import { adapterLimits, DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../test/support/defaultLimitsDevice";
+import { bufferLimits, checkBindingSize, getDevice, sized } from "./device";
 
 describe("sized", () => {
   it("binds the requested length, not the buffer's capacity", async () => {
@@ -58,16 +58,19 @@ describe("checkBindingSize", () => {
     );
   });
 
-  it("gets the adapter's own limit from getDevice(), floored to a power of two", async () => {
+  it("gets the adapter's own limits from getDevice(), floored to powers of two", async () => {
     const device = await getDevice();
-    const max = device.limits.maxStorageBufferBindingSize;
-    // `getDevice()` asks for `bufferLimits(adapter.limits)`; the Dawn adapter here reports
-    // 4294967295, which floors to 2^31. A power of two is what keeps the Tier-2 pool's buckets
-    // from rounding a legal size past the limit — re-read `sized`'s note if this changes.
-    expect(max).toBeGreaterThan(DEFAULT_BINDING_LIMIT);
-    expect(Math.log2(max) % 1).toBe(0);
-    expect(device.limits.maxBufferSize).toBeGreaterThanOrEqual(max);
-    expect(Math.log2(device.limits.maxBufferSize) % 1).toBe(0);
+    // `getDevice()` asks for `bufferLimits(adapter.limits)`. The Dawn adapter on a Mac reports
+    // 4294967295, which floors to 2^31; CI's lavapipe offers only the 128 MiB default, which it
+    // keeps. A power of two is what keeps the Tier-2 pool's buckets from rounding a legal size past
+    // the limit — re-read `sized`'s note if this changes.
+    const want = bufferLimits(await adapterLimits());
+    expect({ maxBufferSize: device.limits.maxBufferSize, maxStorageBufferBindingSize: device.limits.maxStorageBufferBindingSize }).toEqual(
+      want,
+    );
+    expect(want.maxStorageBufferBindingSize).toBeGreaterThanOrEqual(DEFAULT_BINDING_LIMIT);
+    expect(Math.log2(want.maxStorageBufferBindingSize) % 1).toBe(0);
+    expect(Math.log2(want.maxBufferSize) % 1).toBe(0);
   });
 
   it("leaves a device that asked for nothing at WebGPU's default", async () => {

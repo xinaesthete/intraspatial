@@ -16,9 +16,9 @@ export const DEFAULT_BINDING_LIMIT = 134_217_728;
 
 // oxlint-disable-next-line no-unused-vars -- never read: holding the references IS the point (see above)
 let held: { gpu: GPU; adapter: GPUAdapter; device: GPUDevice } | undefined;
-let pending: Promise<GPUDevice> | undefined;
+let pending: Promise<{ adapter: GPUAdapter; device: GPUDevice }> | undefined;
 
-export function defaultLimitsDevice(): Promise<GPUDevice> {
+function open(): Promise<{ adapter: GPUAdapter; device: GPUDevice }> {
   pending ??= (async () => {
     // Installs Dawn's globals (GPUBufferUsage, …), which the kernels read.
     await getDevice();
@@ -27,7 +27,17 @@ export function defaultLimitsDevice(): Promise<GPUDevice> {
     if (!adapter) throw new Error("defaultLimitsDevice: no WebGPU adapter");
     const device = await adapter.requestDevice({ label: "default-limits" });
     held = { gpu, adapter, device };
-    return device;
+    return { adapter, device };
   })();
   return pending;
+}
+
+export async function defaultLimitsDevice(): Promise<GPUDevice> {
+  return (await open()).device;
+}
+
+/** What the adapter offers — the same adapter `getDevice()` asked. Not every adapter offers more
+ *  than the defaults: CI's lavapipe (Mesa's software Vulkan) is at 128 MiB per storage binding. */
+export async function adapterLimits(): Promise<GPUSupportedLimits> {
+  return (await open()).adapter.limits;
 }

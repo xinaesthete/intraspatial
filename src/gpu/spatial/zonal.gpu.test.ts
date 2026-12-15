@@ -4,7 +4,7 @@ import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
 import type { ChunkId, LevelTransform, Loader, Multiscale, Tile } from "#src/datasource/types";
 import { getDevice, readBackBytes } from "#src/gpu/device";
-import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
+import { adapterLimits, DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
 import { domainContains, type PolygonDomain, polygonDomain } from "#src/spatial/domain";
 import {
   type ZonalChannelData,
@@ -178,7 +178,7 @@ describe("zonal GPU", () => {
     expect(diff(await zonalHistogramGpu(wholeTile(labels, [{ values: a }]), opts, device), cpu)).toBeUndefined();
   });
 
-  it("bins 33,808 regions × 1,024 bins, a 132 MiB counts binding past WebGPU's 128 MiB default", async () => {
+  it("bins 33,808 regions × 1,024 bins, a 132 MiB counts binding past WebGPU's 128 MiB default", async (ctx) => {
     // MDV's per-sample zonal node on a real project (Casmir chondrosarcoma) failed at exactly this
     // shape. `getDevice()` now asks for the adapter's storage-binding limit, so it fits; an
     // over-limit binding would be silent, so the counts are checked, not just the absence of a throw.
@@ -186,6 +186,10 @@ describe("zonal GPU", () => {
     const bins = 1024;
     const bytes = R * bins * 4;
     expect(bytes, "the binding must actually pass the default limit").toBeGreaterThan(DEFAULT_BINDING_LIMIT);
+    // CI's lavapipe offers only the default 128 MiB, so there the shape cannot fit (the next test
+    // covers the refusal); a Mac's Dawn adapter offers 4 GiB.
+    if ((await adapterLimits()).maxStorageBufferBindingSize < bytes)
+      ctx.skip("this adapter offers no more than WebGPU's default binding limit");
     expect(device.limits.maxStorageBufferBindingSize).toBeGreaterThanOrEqual(bytes);
     // A small scene whose regions 1..6 become the LAST six of the 33,808, so their rows sit at the
     // end of the binding, beyond 128 MiB.
