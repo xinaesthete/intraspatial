@@ -53,7 +53,50 @@ let instanceRef: GPU | undefined;
 // oxlint-disable-next-line no-unused-vars -- likewise
 let adapterRef: GPUAdapter | undefined;
 
-/** Get (and cache) a headless GPUDevice. */
+/** The largest storage binding `getDevice()` asks for: 2 GiB keeps every byte offset of a binding
+ *  inside a signed 32-bit integer, and is already 16× WebGPU's default. */
+const MAX_REQUESTED_BINDING = 2 ** 31;
+/** The largest buffer `getDevice()` asks for. A buffer may outgrow one binding: a positions buffer
+ *  binds each of its columns separately. */
+const MAX_REQUESTED_BUFFER = 2 ** 32;
+
+/**
+ * The buffer limits `getDevice()` requests: the adapter's own, rather than WebGPU's defaults of
+ * 128 MiB per storage binding and 256 MiB per buffer, which real workloads pass (a zonal histogram
+ * of 33,808 rows × 1,024 bins is 132 MiB in one binding).
+ *
+ * Each is floored to a power of two, so the Tier-2 pool's power-of-two buckets still never round
+ * a legal size past the limit (see `sized`) — Dawn reports 4294967295 for both, which is neither
+ * a power of two nor a multiple of 4. They are capped (`MAX_REQUESTED_*`).
+ *
+ * The binding is at most half the buffer, as WebGPU's defaults are. The grow-only pools here
+ * (`ensureBuf` in `scan/prefixSum.ts`, `readBackBytes`' staging, …) grow to
+ * `max(request, 2 × capacity)`, and a request past the binding limit is refused first, so a
+ * capacity never passes twice the binding limit. With the buffer limit at twice the binding, that
+ * doubling stays a legal allocation; with both equal, a legal request could double into an invalid
+ * buffer that the pool would then hand out. On Dawn this gives 1 GiB per binding, 2 GiB per buffer.
+ *
+ * An adapter at the defaults gets the defaults. Asking for a limit allocates nothing; it only stops
+ * the device refusing a large binding.
+ *
+ * An adopted device (`adoptDevice`) keeps the limits its owner requested.
+ */
+export function bufferLimits(adapter: Pick<GPUSupportedLimits, "maxBufferSize" | "maxStorageBufferBindingSize">): {
+  maxBufferSize: number;
+  maxStorageBufferBindingSize: number;
+} {
+  const maxBufferSize = Math.min(floorPow2(adapter.maxBufferSize), MAX_REQUESTED_BUFFER);
+  const maxStorageBufferBindingSize = Math.min(floorPow2(adapter.maxStorageBufferBindingSize), MAX_REQUESTED_BINDING, maxBufferSize / 2);
+  return { maxBufferSize, maxStorageBufferBindingSize };
+}
+
+function floorPow2(n: number): number {
+  let p = 1;
+  while (p * 2 <= n) p *= 2;
+  return p;
+}
+
+/** Get (and cache) a headless GPUDevice, with the adapter's buffer limits (`bufferLimits`). */
 export function getDevice(): Promise<GPUDevice> {
   devicePromise ??= (async () => {
     const gpu: GPU = (globalThis as { navigator?: { gpu?: GPU } }).navigator?.gpu ?? (await loadDawn());
@@ -67,7 +110,12 @@ export function getDevice(): Promise<GPUDevice> {
     const requiredFeatures = (["float32-blendable"] as GPUFeatureName[]).filter((f) => adapter.features.has(f));
     // Labelled so validation errors on a device intraspatial created itself say so. A host's device
     // (`adoptDevice`) keeps the host's labels — its queue is shared with everything on the page.
-    const device = await adapter.requestDevice({ label: "intraspatial", requiredFeatures, defaultQueue: { label: "intraspatial" } });
+    const device = await adapter.requestDevice({
+      label: "intraspatial",
+      requiredFeatures,
+      requiredLimits: bufferLimits(adapter.limits),
+      defaultQueue: { label: "intraspatial" },
+    });
     reportUncapturedErrors(device);
     return device;
   })();
@@ -234,18 +282,44 @@ export function submitDispatch(
  * readback returns whatever the buffer held before. No exception, and the timing looks fast
  * and healthy — a killed dispatch is quicker than a real one.
  *
- * The default limit is 128 MiB (2^27), i.e. ~33.5M f32. Adapters routinely support far more —
- * the Dawn adapter here reports 4 GiB — but `getDevice()` requests default limits, so raising
- * it is a device-wide decision rather than something an individual kernel can take.
+ * WebGPU's default limit is 128 MiB (2^27), i.e. ~33.5M f32. `getDevice()` asks for the
+ * adapter's own limit instead (`bufferLimits`: 1 GiB on Dawn here); an adopted device has
+ * whatever its owner asked for. Raising it is a device-wide decision, not one a kernel can take.
+ *
+ * The message is written for whoever is using the app, since that is who sees it: sizes in
+ * readable units, and advice they can act on (less data at once) rather than a developer's.
  */
 export function checkBindingSize(device: GPUDevice, who: string, bytes: number): void {
   const max = device.limits.maxStorageBufferBindingSize;
   if (bytes > max) {
+    const [need, limit] = formatByteSizes(bytes, max);
     throw new Error(
-      `${who}: needs a ${bytes} byte storage binding, over this device's maxStorageBufferBindingSize of ${max}. ` +
-        `Request a higher limit in getDevice(), or split the input.`,
+      `${who}: needs ${need} in one GPU buffer, over this device's ${limit} storage binding limit. ` +
+        `Try again with less data at once (fewer items or a coarser resolution).`,
     );
   }
+}
+
+const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
+
+/** A byte count in binary units, to three significant figures: 132 MiB, 12.5 KiB, 1.25 GiB. */
+export function formatBytes(bytes: number): string {
+  let value = bytes;
+  let unit = 0;
+  while (Math.abs(value) >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  const shown = unit === 0 ? String(value) : String(Number(value.toPrecision(3)));
+  return `${shown} ${BYTE_UNITS[unit]}`;
+}
+
+/** Two byte counts for one message, e.g. a size and the limit it passed. When rounding would
+ *  print them the same ("128 MiB, over 128 MiB") both are given exactly, in bytes. */
+export function formatByteSizes(a: number, b: number): [string, string] {
+  const [fa, fb] = [formatBytes(a), formatBytes(b)];
+  if (fa !== fb || a === b) return [fa, fb];
+  return [`${a.toLocaleString("en-US")} bytes`, `${b.toLocaleString("en-US")} bytes`];
 }
 
 /**
@@ -262,13 +336,14 @@ export function checkBindingSize(device: GPUDevice, who: string, bytes: number):
  * so the binding crosses the limit while the data is only half way there.
  *
  * (Note the Tier-2 pool in `graph/pool.ts` is *not* exposed to this, because it buckets to
- * powers of two and the limit is itself a power of two — `bucket(x) <= 2^27` whenever
- * `x <= 2^27`. That is an arithmetic accident rather than a design, and it stops holding if
- * either the bucketing or the limit stops being a power of two.)
+ * powers of two and the limit is itself a power of two — `bucket(x) <= L` whenever `x <= L`.
+ * `getDevice()` keeps that true by flooring the limits it requests to powers of two
+ * (`bufferLimits`); an adopted device whose owner asked for some other number does not.)
  */
 export function sized(buffer: GPUBuffer, bytes: number): GPUBufferBinding {
   if (bytes <= 0 || bytes > buffer.size) {
-    throw new Error(`sized: ${bytes} is not a valid binding length into the ${buffer.size} byte buffer '${buffer.label || "unlabelled"}'`);
+    const [length, size] = formatByteSizes(bytes, buffer.size);
+    throw new Error(`sized: ${length} is not a valid binding length into the ${size} buffer '${buffer.label || "unlabelled"}'`);
   }
   return { buffer, size: bytes };
 }

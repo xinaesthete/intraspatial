@@ -19,7 +19,7 @@
 // it uploaded (a caller's own buffer is never destroyed) and forgets the entry. A consumer must not
 // release while GPU work it encoded from the lease may still be submitted: release it once that work
 // has settled, as `DensityLayer` does with its retired buffers.
-import { compileShader, readBackBytes } from "../device";
+import { compileShader, formatByteSizes, readBackBytes } from "../device";
 import { type AxisView, bindAxis } from "./axisView";
 
 export type { AxisView } from "./axisView";
@@ -217,8 +217,10 @@ function makeEntry(device: GPUDevice, key: string, source: PositionsSource): Ent
   // refuse here. (Each axis's binding is checked against maxStorageBufferBindingSize by `bindAxis`.)
   const size = Math.max(16, n * cols * 4);
   if (size > device.limits.maxBufferSize) {
+    const [need, limit] = formatByteSizes(size, device.limits.maxBufferSize);
     throw new Error(
-      `leasePositions: ${n} points × ${cols} need a ${size} byte buffer, over this device's maxBufferSize of ${device.limits.maxBufferSize}`,
+      `leasePositions: ${n} points × ${cols} need ${need} in one GPU buffer, over this device's ${limit} buffer size limit. ` +
+        `Try again with fewer points at once.`,
     );
   }
   checkLength(source, n);

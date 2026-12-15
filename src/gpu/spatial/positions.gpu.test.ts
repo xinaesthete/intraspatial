@@ -122,9 +122,9 @@ describe("positions registry", () => {
     const device = await getDevice();
     const n = Math.ceil(device.limits.maxBufferSize / 12) + 1;
     const source = { array: new Float32Array(3), n, cols: 3 as const, order: "C" as const };
-    expect(() => leasePositions(device, source)).toThrow(/maxBufferSize/);
+    expect(() => leasePositions(device, source)).toThrow(/buffer size limit/);
     // Nothing was registered: the same request refuses again rather than finding a broken entry.
-    expect(() => leasePositions(device, source)).toThrow(/maxBufferSize/);
+    expect(() => leasePositions(device, source)).toThrow(/buffer size limit/);
   });
 
   it("refuses an array too short for its points without making a buffer for it", async () => {

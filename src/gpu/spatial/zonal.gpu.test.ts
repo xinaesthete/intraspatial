@@ -4,6 +4,7 @@ import { axisAlignedMultiscale } from "#src/datasource/syntheticLoader";
 import { TileCache } from "#src/datasource/tileCache";
 import type { ChunkId, LevelTransform, Loader, Multiscale, Tile } from "#src/datasource/types";
 import { getDevice, readBackBytes } from "#src/gpu/device";
+import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
 import { domainContains, type PolygonDomain, polygonDomain } from "#src/spatial/domain";
 import {
   type ZonalChannelData,
@@ -175,6 +176,39 @@ describe("zonal GPU", () => {
     const opts: ZonalOptions = { regions: R, bins: 512, channels: [{}] };
     const cpu = zonalHistogramCpu(labels, [{ values: a }], opts);
     expect(diff(await zonalHistogramGpu(wholeTile(labels, [{ values: a }]), opts, device), cpu)).toBeUndefined();
+  });
+
+  it("bins 33,808 regions × 1,024 bins, a 132 MiB counts binding past WebGPU's 128 MiB default", async (ctx) => {
+    // MDV's per-sample zonal node on a real project (Casmir chondrosarcoma) failed at exactly this
+    // shape. `getDevice()` now asks for the adapter's storage-binding limit, so it fits; an
+    // over-limit binding would be silent, so the counts are checked, not just the absence of a throw.
+    const R = 33_808;
+    const bins = 1024;
+    const bytes = R * bins * 4;
+    expect(bytes, "the binding must actually pass the default limit").toBeGreaterThan(DEFAULT_BINDING_LIMIT);
+    // CI's lavapipe offers only the default 128 MiB, so there the shape cannot fit (the next test
+    // covers the refusal); on a Mac, Dawn's adapter gives `getDevice()` 1 GiB.
+    if (device.limits.maxStorageBufferBindingSize < bytes) ctx.skip("this device's binding limit cannot fit the shape");
+    // A small scene whose regions 1..6 become the LAST six of the 33,808, so their rows sit at the
+    // end of the binding, beyond 128 MiB.
+    const small = 6;
+    const { labels, a } = scene(4, small);
+    const big = Uint32Array.from(labels, (l) => (l === 0 ? 0 : l <= small ? R - small + l : R + 1));
+    const want = zonalHistogramCpu(labels, [{ values: a }], { regions: small, bins, channels: [{ range: [0, 8] }] });
+    const got = await zonalHistogramGpu(wholeTile(big, [{ values: a }]), { regions: R, bins, channels: [{ range: [0, 8] }] }, device);
+    const tail = (R - small) * bins;
+    expect(mismatch(got.counts.subarray(tail), want.counts)).toBeUndefined();
+    let before = 0;
+    for (let i = 0; i < tail; i++) before += got.counts[i]!;
+    expect(before).toBe(0);
+  });
+
+  it("refuses the same shape on a device at the default limit, in words an app user can read", async () => {
+    const small = await defaultLimitsDevice();
+    await expect(ZonalAccumulator.create({ regions: 33_808, bins: 1024, channels: [{}] }, small)).rejects.toThrow(
+      "zonal: 33808 rows × 1024 bins: needs 132 MiB in one GPU buffer, over this device's 128 MiB storage binding limit. " +
+        "Try again with less data at once (fewer items or a coarser resolution).",
+    );
   });
 
   it("accumulates tiles (range pass + bin pass) into the whole image's histogram, and the exact pass agrees", async () => {
