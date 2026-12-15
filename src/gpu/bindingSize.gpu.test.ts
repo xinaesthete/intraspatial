@@ -12,6 +12,7 @@
 // produce zeroes: the non-zero assertion that catches the 65535 workgroup cap, the ~2 s
 // watchdog and the 9th storage binding does not catch this one.
 import { describe, expect, it } from "vite-plus/test";
+import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../test/support/defaultLimitsDevice";
 import { checkBindingSize, getDevice, sized } from "./device";
 
 describe("sized", () => {
@@ -29,7 +30,7 @@ describe("sized", () => {
     // This is the guard against the OTHER way to get it wrong: hand-computing a binding size
     // that has drifted from the size the buffer was allocated with. WebGPU would reject it as
     // a validation error, i.e. silently.
-    expect(() => sized(buf, 512)).toThrow(/not a valid binding length/);
+    expect(() => sized(buf, 512)).toThrow("sized: 512 B is not a valid binding length into the 256 B buffer 'small'");
     expect(() => sized(buf, 0)).toThrow(/not a valid binding length/);
     buf.destroy();
   });
@@ -41,23 +42,38 @@ describe("checkBindingSize", () => {
     const max = device.limits.maxStorageBufferBindingSize;
     // Boundary is inclusive — a binding of exactly the limit is legal.
     expect(() => checkBindingSize(device, "probe", max)).not.toThrow();
-    expect(() => checkBindingSize(device, "probe", max + 1)).toThrow(/maxStorageBufferBindingSize/);
+    expect(() => checkBindingSize(device, "probe", max + 1)).toThrow(/storage binding limit/);
   });
 
-  it("names the caller and the remedy, because the alternative is a silent wrong answer", async () => {
+  it("names the caller and the sizes in readable units, with advice for whoever sees it in an app", async () => {
+    // The repro from MDV: a zonal histogram of 33,808 rows × 1,024 bins on a 128 MiB device.
+    const device = await defaultLimitsDevice();
+    expect(() => checkBindingSize(device, "zonal: 33808 rows × 1024 bins", 33_808 * 1024 * 4)).toThrow(
+      "zonal: 33808 rows × 1024 bins: needs 132 MiB in one GPU buffer, over this device's 128 MiB storage binding limit. " +
+        "Try again with less data at once (fewer items or a coarser resolution).",
+    );
+    // One word past the limit rounds to the limit, so both are given exactly.
+    expect(() => checkBindingSize(device, "probe", DEFAULT_BINDING_LIMIT + 4)).toThrow(
+      "probe: needs 134,217,732 bytes in one GPU buffer, over this device's 134,217,728 bytes storage binding limit.",
+    );
+  });
+
+  it("gets the adapter's own limit from getDevice(), floored to a power of two", async () => {
     const device = await getDevice();
     const max = device.limits.maxStorageBufferBindingSize;
-    expect(() => checkBindingSize(device, "myKernel: 40M rows", max + 1)).toThrow(/myKernel: 40M rows/);
-    expect(() => checkBindingSize(device, "myKernel", max + 1)).toThrow(/getDevice/);
+    // `getDevice()` asks for `bufferLimits(adapter.limits)`; the Dawn adapter here reports
+    // 4294967295, which floors to 2^31. A power of two is what keeps the Tier-2 pool's buckets
+    // from rounding a legal size past the limit — re-read `sized`'s note if this changes.
+    expect(max).toBeGreaterThan(DEFAULT_BINDING_LIMIT);
+    expect(Math.log2(max) % 1).toBe(0);
+    expect(device.limits.maxBufferSize).toBeGreaterThanOrEqual(max);
+    expect(Math.log2(device.limits.maxBufferSize) % 1).toBe(0);
   });
 
-  it("reports the default limit this device was created with", async () => {
-    const device = await getDevice();
-    // Pinned because the whole audit turns on this number: 2^27, which is also why the Tier-2
-    // pool's power-of-two bucketing cannot push a legal size over it. If `getDevice()` ever
-    // requests a higher limit (MDV's 35M rows needs one), this is the test that should change
-    // and prompt a re-read of `sized`'s note about that coincidence.
-    expect(device.limits.maxStorageBufferBindingSize).toBe(134_217_728);
+  it("leaves a device that asked for nothing at WebGPU's default", async () => {
+    // What an adopted device with default limits has, and what the tests that cross the limit use.
+    const device = await defaultLimitsDevice();
+    expect(device.limits.maxStorageBufferBindingSize).toBe(DEFAULT_BINDING_LIMIT);
     expect(Math.floor(device.limits.maxStorageBufferBindingSize / 4)).toBe(33_554_432);
   });
 });

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { getDevice } from "#src/gpu/device";
+import { defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
 import { Graph, pull } from "#src/gpu/graph/index";
 import { patchSupportCpu } from "#src/gpu/graph/ops/patchSupport";
 import { maskCountsInRects, maskRuns, patchGrid, rectsArray } from "#src/spatial/patchGrid";
@@ -91,13 +92,15 @@ describe("patchSupportGpu", () => {
     const got = await Promise.all(masks.map((m) => patchSupportGpu(m, W, H, rects)));
     const want = masks.map((m) => patchSupportCpu(m, W, "u32", rects));
     expect(got.map((g, i) => firstMismatch(g, want[i]!))).toEqual(masks.map(() => undefined));
-    // A call that fails inside the queue (a canvas past the 33.5 Mpx flags binding) does not stall it.
+    // A call that fails inside the queue (a canvas past the 33.5 Mpx flags binding of a device at
+    // WebGPU's default 128 MiB) does not stall it.
+    const small = await defaultLimitsDevice();
     const bigW = 6000;
     const bigH = 5600;
-    await expect(patchSupportGpu(new Uint8Array(bigW * bigH), bigW, bigH, Uint32Array.of(0, 0, 1, 1))).rejects.toThrow(
-      /maxStorageBufferBindingSize/,
+    await expect(patchSupportGpu(new Uint8Array(bigW * bigH), bigW, bigH, Uint32Array.of(0, 0, 1, 1), small)).rejects.toThrow(
+      /storage binding limit/,
     );
-    expect(firstMismatch(await patchSupportGpu(masks[1]!, W, H, rects), want[1]!)).toBeUndefined();
+    expect(firstMismatch(await patchSupportGpu(masks[1]!, W, H, rects, small), want[1]!)).toBeUndefined();
   });
 
   it("a patch grid's support fractions agree with the host grid", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { getDevice } from "../device";
+import { DEFAULT_BINDING_LIMIT, defaultLimitsDevice } from "../../../test/support/defaultLimitsDevice";
 import { ensureBuf, readBack, SCAN_BLOCK } from "./prefixSum";
 import {
   COMPACT_WG,
@@ -186,10 +186,13 @@ describe("streamCompactGpu", () => {
     // readback returns whatever the pooled buffer held from the PREVIOUS call. Measured
     // before the fix: a 33M-row compaction after a 20M one reported 3,913,615 passing rows
     // (the 20M answer) in 7 ms, with the right shape and the wrong number.
-    const device = await getDevice();
+    // On a device at WebGPU's default 128 MiB, since `getDevice()`'s own limit (2 GiB here) would
+    // need a 512 MiB mask to cross.
+    const device = await defaultLimitsDevice();
     const maxRows = Math.floor(device.limits.maxStorageBufferBindingSize / 4);
+    expect(maxRows).toBe(DEFAULT_BINDING_LIMIT / 4);
     // Host-side only — this must throw before a single device buffer is allocated.
-    await expect(streamCompactGpu(new Uint8Array(maxRows + 1))).rejects.toThrow(/maxStorageBufferBindingSize/);
+    await expect(streamCompactGpu(new Uint8Array(maxRows + 1), { device })).rejects.toThrow(/storage binding limit/);
   });
 
   it("crosses 65535 workgroups for real", async () => {
@@ -202,9 +205,9 @@ describe("streamCompactGpu", () => {
     //
     // 20M is chosen for the binding limit, not for the workgroup one: the flags and offsets
     // buffers are 4 bytes per row, so 128 MiB per binding caps this at 33,554,432 rows
-    // (measured — `pnpm bench:scan` runs 33M fine and the test below pins the throw just
-    // past it). MDV's 35M target is on the WRONG side of that and needs `getDevice()` to
-    // request a higher `maxStorageBufferBindingSize`; this adapter reports 4 GiB available.
+    // (measured — `pnpm bench:scan` runs 33M fine and the test above pins the throw just
+    // past it) on a device at WebGPU's default limits. `getDevice()` now asks for the
+    // adapter's own (`bufferLimits`), which is what MDV's 35M target needs.
     const n = 20_000_000;
     expect(Math.ceil(n / COMPACT_WG), "n must actually exceed the limit or this test proves nothing").toBeGreaterThan(65535);
 
