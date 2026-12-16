@@ -21,7 +21,7 @@ pnpm dev:playground   # or just `pnpm dev` — http://localhost:5173
 
 Or from inside this directory: `pnpm dev`. Needs a WebGPU-capable browser.
 
-Node 22 is required (see the repo's Volta pin). The dev server allows importing from
+Use the Node version in the repo's `.node-version`. The dev server allows importing from
 `../src`, so edits to the toolbox's ops are picked up live.
 
 Try the **Examples** in the sidebar — reaction–diffusion (a single complex-field

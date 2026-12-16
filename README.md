@@ -97,9 +97,10 @@ Everything below is for working on this repository rather than using the package
 
 ### Prerequisites
 
-- **Node 22+** — pinned via [Volta](https://volta.sh). The pin is conservatism: Node 24
-  and 26 also pass the full suite (see `docs/umap-on-anndata.md` §5).
-- **pnpm 11** (`packageManager` is pinned). This is a pnpm **workspace** — one
+- **Node 24** — the version in `.node-version`, which CI also reads. With
+  [mise](https://mise.jdx.dev), enable it once:
+  `mise settings add idiomatic_version_file_enable_tools node`.
+- **pnpm 12** (`packageManager` is pinned). This is a pnpm **workspace** — one
   `pnpm install` at the root installs the root package, `playground`, and `docs-site`.
 - A **WebGPU** device: the GPU test suite runs headless through Dawn (`webgpu` npm
   package); the apps need a WebGPU-capable browser.

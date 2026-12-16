@@ -29,7 +29,7 @@ import { defineConfig } from "vite-plus";
 // **The Node-22 pin is gone (2026-08-01).** It existed because newer V8/Node shutdown
 // interacted worse with Dawn's atexit — which was indeed this same lifetime bug from
 // another angle. Full `pnpm test` and `pnpm bench:readback` pass on 24.18.0 and 26.5.0,
-// 9/9 clean exits, so `volta.node` is now 24.18.0. The three Dawn limits recorded in
+// 9/9 clean exits, so the pin in `.node-version` is now 24.18.0. The three Dawn limits recorded in
 // ADR-0003 went the same way; probes in `test/dawn-limits-sweep.gpu.test.ts`.
 //
 // If flakiness reappears, suspect a native object we are failing to keep alive before
