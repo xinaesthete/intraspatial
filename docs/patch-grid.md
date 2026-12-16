@@ -23,8 +23,8 @@ identical integers.
 | `pnpm patchgrid:parity` | `scripts/patch-grid-simba-parity.ts` | rasters → grid → R3 → SIMBA's per-patch tables |
 
 Options: `size` and `stride` in `units` (`"px"`, the default, or `"um"` with `pixelSize` in µm/px,
-rounded to whole pixels), a `footprint` mask, and `rules`. A `fraction` rule takes a mask, a
-`count` rule a `pointPixels` set; each has a `min`. A patch is kept when every rule's value is
+rounded to whole pixels), a `footprint` mask, `rules`, and an optional lattice `phase` (below).
+A `fraction` rule takes a mask, a `count` rule a `pointPixels` set; each has a `min`. A patch is kept when every rule's value is
 finite and `>= min`. The result has every `candidate` (SIMBA's `keep_invalid` table) and the kept
 `patches`. Each patch has `id`, `x0 y0 x1 y1` (half-open pixels), `edge`, and `support[]` in rule
 order.
@@ -54,6 +54,24 @@ The anchors' rules:
 SIMBA's tissue test is `!= 0`, so NaN counts as tissue. Pass `nonZero` to match it. The default,
 `positiveFinite`, gives the same mask whenever the rasters have no NaN or negatives, which is
 the case on both checked specimens.
+
+### Phase
+
+SIMBA has no origin setting: each component's lattice starts at its bounding box. `phase`
+(`[φx, φy]` in `units`, or one value for both, each in `[0, stride)`) moves that lattice, to test
+how much a result depends on the choice (a grid-phase sweep). The rule is SIMBA's `_axis_starts`
+with one change:
+
+| Rule | With a phase |
+|---|---|
+| First start | `lo − φ` instead of `lo`: the lattice moves back (up/left) by φ, and the rest follow every `stride`. Phases φ and φ + stride differ only by one extra leading patch, so `[0, stride)` covers every lattice. |
+| Clamping | As before, every start is clamped into the image. A component within φ of the near border absorbs the phase there: its first start is 0. |
+| Trailing edge | Unchanged: a start flush with the far edge is added whenever the lattice misses it. A phase can therefore add an `edge` patch to a component the stride fitted exactly. The far edge's coverage does not depend on the phase; only the interior lattice moves. |
+| Narrow component (≤ size) | Unchanged: one patch, ending at the far edge. |
+| Ids, dedup, support | Unchanged: ids are the `(y0, x0)` order of the phased candidates. |
+
+Phase 0 is SIMBA's grid bit for bit (`pnpm patchgrid:parity` is unchanged). `PatchGrid.phasePx`
+reports the phase used, in pixels.
 
 ## Hand-off to zonal statistics (R3)
 
