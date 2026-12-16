@@ -7,7 +7,7 @@ KaTeX (`remark-math` + `rehype-katex`) — the same KaTeX setup the playground u
 
 ## Run
 
-From the **repo root** (preferred — uses the workspace + Volta Node 22 pin):
+From the **repo root** (preferred — uses the workspace; Node version from `.node-version`):
 
 ```sh
 pnpm dev:docs        # → http://localhost:4321

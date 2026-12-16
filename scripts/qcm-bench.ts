@@ -7,7 +7,7 @@
 // permutation), so the comparison is between two Monte Carlo estimates of the same distribution.
 // What must match is the DECISION: the same pairs surviving Benjamini–Hochberg.
 //
-//   PATH="$HOME/.volta/tools/image/node/22.23.1/bin:$PATH" pnpm qcm:bench <store.zarr> [roi] [sims]
+//   pnpm qcm:bench <store.zarr> [roi] [sims]
 
 import { MdvStore, readRegionCells } from "../src/datasource/mdvStore";
 import { quadratCorrelationGpu } from "../src/gpu/spatial/quadratCorrelationGpu";
