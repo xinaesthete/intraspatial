@@ -70,8 +70,10 @@ with one change:
 | Narrow component (≤ size) | Unchanged: one patch, ending at the far edge. |
 | Ids, dedup, support | Unchanged: ids are the `(y0, x0)` order of the phased candidates. |
 
-Phase 0 is SIMBA's grid bit for bit (`pnpm patchgrid:parity` is unchanged). `PatchGrid.phasePx`
-reports the phase used, in pixels.
+Phase 0 is SIMBA's grid bit for bit (`pnpm patchgrid:parity` is unchanged). A phase is given in
+`units` and must lie in `[0, stride)` there; it is rounded to the nearest pixel and kept below the
+stride in pixels, so a sub-pixel phase can be 0 and one that rounds up to the stride is the last
+pixel before it. `PatchGrid.phasePx` reports the phase used, in pixels.
 
 ## Hand-off to zonal statistics (R3)
 

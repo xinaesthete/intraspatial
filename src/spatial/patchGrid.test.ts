@@ -357,11 +357,18 @@ describe("units, layers and labels", () => {
     // The narrow component's patch is where it was.
     const narrow = (g: typeof base) => g.candidates.filter((p) => p.x0 < 15).map(({ x0, y0, x1, y1 }) => [x0, y0, x1, y1]);
     expect(narrow(shifted)).toEqual(narrow(base));
-    // Ids are still the (y0, x0) order of the candidates.
-    expect(shifted.candidates.map((p) => p.id)).toEqual(shifted.candidates.map((_, i) => i));
+    // Candidates stay in (y0, x0) order, and ids number them in that order.
+    const c = shifted.candidates;
+    expect(c.slice(1).every((p, i) => p.y0 > c[i]!.y0 || (p.y0 === c[i]!.y0 && p.x0 > c[i]!.x0))).toBe(true);
+    expect(c.map((p) => p.id)).toEqual(c.map((_, i) => i));
 
     // In µm, by the pixel size; outside [0, stride) is an error.
     expect(patchGrid({ footprint, size: 40, stride: 20, units: "um", pixelSize: 2, phase: [6, 14] }).phasePx).toEqual({ x: 3, y: 7 });
+    // Every phase in [0, stride) in µm lands in [0, stride) in pixels: a sub-pixel phase can round
+    // to 0, and one that would round up to the stride is the last pixel before it.
+    const um = (phase: number) => patchGrid({ footprint, size: 40, stride: 20, units: "um", pixelSize: 2, phase }).phasePx.x;
+    expect([0.5, 1, 6, 19, 19.5, 19.99].map(um)).toEqual([0, 1, 3, 9, 9, 9]);
+    expect(() => um(20)).toThrow(/phase/);
     expect(() => patchGrid({ footprint, size: 20, stride: 10, phase: 10 })).toThrow(/phase/);
     expect(() => patchGrid({ footprint, size: 20, stride: 10, phase: -1 })).toThrow(/phase/);
   });

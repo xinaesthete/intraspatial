@@ -371,7 +371,8 @@ export interface PatchGridOptions {
   readonly pixelSize?: number;
   readonly rules?: readonly SupportRule[];
   /** Lattice phase in `units`, `[x, y]` or one value for both, each in `[0, stride)`; default 0,
-   *  SIMBA's grid. Each wide component's lattice moves back by it (`axisStarts`). */
+   *  SIMBA's grid. Each wide component's lattice moves back by it (`axisStarts`). Rounded to the
+   *  nearest pixel and kept below the stride in pixels (`PatchGrid.phasePx`). */
   readonly phase?: number | readonly [number, number];
 }
 
@@ -408,10 +409,15 @@ export function toPixels(length: number, units: "px" | "um" = "px", pixelSize?: 
   return r;
 }
 
-/** A phase in `units` as whole pixels: 0 stays 0, anything else rounds like `toPixels`. */
-function phaseToPixels(phase: number, units: "px" | "um" = "px", pixelSize?: number): number {
-  if (!(Number.isFinite(phase) && phase >= 0)) throw new Error(`patchGrid: phase must be finite and >= 0 (got ${phase})`);
-  return phase === 0 ? 0 : toPixels(phase, units, pixelSize);
+/** A phase in `units` as whole pixels in `[0, stridePx)`. It is checked against `stride` in the same
+ *  units, then rounded to the nearest pixel, like `toPixels`; so exact pixel offsets are kept, a
+ *  sub-pixel phase can round to 0, and one that would round up to the stride is the last pixel
+ *  before it. */
+function phaseToPixels(phase: number, stride: number, stridePx: number, units: "px" | "um" = "px", pixelSize?: number): number {
+  if (!(Number.isFinite(phase) && phase >= 0 && phase < stride))
+    throw new Error(`patchGrid: phase must be in [0, stride) = [0, ${stride}) ${units} (got ${phase})`);
+  const px = units === "um" ? phase / pixelSize! : phase;
+  return Math.min(Math.round(px), stridePx - 1);
 }
 
 /** Lay the grid over `footprint`, measure every rule on every candidate, keep the supported. */
@@ -421,7 +427,10 @@ export function patchGrid(opts: PatchGridOptions): PatchGrid {
   const sizePx = toPixels(opts.size, opts.units, opts.pixelSize);
   const stridePx = toPixels(opts.stride, opts.units, opts.pixelSize);
   const [phX, phY] = typeof opts.phase === "number" ? [opts.phase, opts.phase] : (opts.phase ?? [0, 0]);
-  const phasePx = { x: phaseToPixels(phX, opts.units, opts.pixelSize), y: phaseToPixels(phY, opts.units, opts.pixelSize) };
+  const phasePx = {
+    x: phaseToPixels(phX, opts.stride, stridePx, opts.units, opts.pixelSize),
+    y: phaseToPixels(phY, opts.stride, stridePx, opts.units, opts.pixelSize),
+  };
   const rules = opts.rules ?? [];
   for (const r of rules) {
     const src = r.kind === "fraction" ? r.mask : r.points;
