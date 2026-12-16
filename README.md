@@ -99,7 +99,8 @@ Everything below is for working on this repository rather than using the package
 
 - **Node 24** — the version in `.node-version`, which CI also reads. With
   [mise](https://mise.jdx.dev), enable it once:
-  `mise settings add idiomatic_version_file_enable_tools node`.
+  `mise settings add idiomatic_version_file_enable_tools node`. The launch
+  configurations in `.claude/launch.json` need mise.
 - **pnpm 12** (`packageManager` is pinned). This is a pnpm **workspace** — one
   `pnpm install` at the root installs the root package, `playground`, and `docs-site`.
 - A **WebGPU** device: the GPU test suite runs headless through Dawn (`webgpu` npm
