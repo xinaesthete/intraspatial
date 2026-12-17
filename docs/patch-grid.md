@@ -64,7 +64,7 @@ with one change:
 
 | Rule | With a phase |
 |---|---|
-| First start | `lo − φ` instead of `lo`: the lattice moves back (up/left) by φ, and the rest follow every `stride`. Phases φ and φ + stride differ only by one extra leading patch, so `[0, stride)` covers every lattice. |
+| First start | `lo − φ` instead of `lo`: the lattice moves back (up/left) by φ, and the rest follow every `stride`. Away from the near border (`lo − φ − stride ≥ 0`), phases φ and φ + stride differ only by one extra leading patch, so `[0, stride)` covers every lattice. Nearer the border, clamping moves the whole lattice instead: with `lo` = 5, size 10 and stride 5, phase 2 starts at 3, 8, 13, … and phase 7 at 0, 5, 10, …. |
 | Clamping | As before, every start is clamped into the image. A component within φ of the near border absorbs the phase there: its first start is 0. |
 | Trailing edge | Unchanged: a start flush with the far edge is added whenever the lattice misses it. A phase can therefore add an `edge` patch to a component the stride fitted exactly. The far edge's coverage does not depend on the phase; only the interior lattice moves. |
 | Narrow component (≤ size) | Unchanged: one patch, ending at the far edge. |
