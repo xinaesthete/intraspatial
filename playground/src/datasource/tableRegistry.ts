@@ -114,8 +114,9 @@ export async function loadStore(url: string): Promise<void> {
  * Columns are read EAGERLY — all categoricals and all numerics — rather than on demand when a
  * dropdown changes. Reading is per-column zarr I/O, and doing it lazily would mean a dropdown
  * change starts a fetch, which is precisely the async-inside-a-sync-`make` problem this module
- * exists to avoid. The cost is bounded by the table's column count, which for these stores is
- * tens, not thousands.
+ * exists to avoid. The cost is cells × columns, NOT just columns: every chunk of every `obs` column is
+ * fetched and held as f32 (about 4 MB per column per million cells). Fine for a prototype at the sizes
+ * tried; an async element op, which can await, would read only the two columns a node names.
  */
 export async function loadTable(url: string, table: string): Promise<void> {
   const mine = ++generation;

@@ -347,6 +347,23 @@ const IDENTITY_AFFINE: Affine3 = {
   ],
 };
 
+/** Read a full 1-D zarr array straight into a `Float32Array`, chunk by chunk. For a column that is
+ *  only going to be held as f32 anyway: going through `readArray1D` first builds a boxed
+ *  `number[]` of 8 bytes per value and then copies it. Handles int64 (`BigInt64Array`) too. */
+async function readFloat32_1D(arr: ZarrArrayLike): Promise<Float32Array> {
+  const n = arr.shape[0] ?? 0;
+  const cn = arr.chunks[0] ?? (n || 1);
+  const out = new Float32Array(n);
+  for (let ci = 0; ci < Math.ceil(n / cn); ci++) {
+    const chunk = await arr.getChunk([ci]);
+    const base = ci * cn;
+    const extent = Math.min(cn, n - base);
+    const stride = chunk.stride[0] ?? 1;
+    for (let i = 0; i < extent; i++) out[base + i] = Number(chunk.data[i * stride]!);
+  }
+  return out;
+}
+
 /** Read a full 1-D zarr array into a plain `number[]`, reassembling across its chunk grid.
  *  Handles int64 (`BigInt64Array` → `Number`) as well as float dtypes. */
 async function readArray1D(arr: ZarrArrayLike): Promise<number[]> {
@@ -732,11 +749,11 @@ export async function readObsColumnFromNode(
     throw new Error(`readObsColumn: no obs column '${column}' in '${tableName}'; available: ${have || "(none)"}`);
   }
   if (isCategorical(colNode)) {
-    const codes = await readArray1D(await leafAt(colNode, ["codes"]).get());
+    const values = await readFloat32_1D(await leafAt(colNode, ["codes"]).get());
     const categories = await readStrings1D(await leafAt(colNode, ["categories"]).get());
-    return { values: Float32Array.from(codes), categories };
+    return { values, categories };
   }
-  return { values: Float32Array.from(await readArray1D(await leafAt(obsNode, [column]).get())) };
+  return { values: await readFloat32_1D(await leafAt(obsNode, [column]).get()) };
 }
 
 export function syntheticCellTable(opts: { pattern?: string; n?: number; seed?: number; types?: number; system?: string } = {}): CellTable {
