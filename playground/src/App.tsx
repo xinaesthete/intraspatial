@@ -14,6 +14,10 @@ import type { Example } from "./examples";
 import { EXAMPLES } from "./examples";
 import { registerExtraOps } from "./extraOps";
 import { FieldTooltip } from "./FieldTooltip";
+import type { GraphState } from "./graphDocument";
+import { nextIdSeq, parseGraph, serializeGraph } from "./graphDocument";
+import type { Saved } from "./graphFile";
+import { isPickerCancel, openGraphFile, readAutosave, saveGraphFile, writeAutosave } from "./graphFile";
 import { GroupNode } from "./GroupNode";
 import type { GroupData, IOType } from "./grouping";
 import {
@@ -94,19 +98,38 @@ const initialEdges: Edge[] = [
   { id: "e1", source: "s1", sourceHandle: "points", target: "n1", targetHandle: "points" },
   { id: "e2", source: "n1", sourceHandle: "density", target: "n2", targetHandle: "grid" },
 ];
+const defaultGraph = (): GraphState => ({ nodes: initialNodes, edges: initialEdges, defs: {}, sink: { node: "n2" } });
+
+/** Start from the autosaved graph if there is one that still loads, else the default example. */
+function bootGraph(): GraphState {
+  const text = readAutosave();
+  if (text) {
+    try {
+      return parseGraph(text);
+    } catch (e) {
+      console.warn("[composer] autosaved graph did not load; starting from the default", e);
+    }
+  }
+  return defaultGraph();
+}
+
+/** The graph's content for the unsaved-changes check: the previewed node is saved, but choosing
+ *  a different one to preview is not an edit. */
+const contentOf = (s: GraphState): string => serializeGraph({ ...s, sink: null });
 
 export default function App() {
-  const [nodes, setNodes] = useNodesState(initialNodes);
-  const [edges, setEdges] = useEdgesState(initialEdges);
-  const [selectedId, setSelectedId] = useState<string | null>("n2");
-  const [selectedPort, setSelectedPort] = useState<string | null>(null);
+  const [boot] = useState(bootGraph);
+  const [nodes, setNodes] = useNodesState(boot.nodes);
+  const [edges, setEdges] = useEdgesState(boot.edges);
+  const [selectedId, setSelectedId] = useState<string | null>(boot.sink?.node ?? null);
+  const [selectedPort, setSelectedPort] = useState<string | null>(boot.sink?.port ?? null);
   const [value, setValue] = useState<FieldValue | null>(null);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [live, setLive] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const idSeq = useRef(100);
+  const idSeq = useRef(nextIdSeq(boot));
   const memo = useRef<GraphMemo>(createMemo());
   const sim = useRef<SimState>(createSimState());
   const rafRef = useRef<number | undefined>(undefined);
@@ -118,7 +141,17 @@ export default function App() {
   const scope = path[path.length - 1];
   if (scope === undefined) throw new Error(`Couldn't resolve scope, expected path with at least ['${ROOT_SCOPE}']`);
   // Reusable named subgraph definitions (live-linked: editing one updates all instances).
-  const [defs, setDefs] = useState<DefLibrary>({});
+  const [defs, setDefs] = useState<DefLibrary>(boot.defs);
+  // The file the graph was opened from or last saved to, and its content then (for the
+  // unsaved-changes dot). An autosaved graph restored at startup has no file.
+  const [file, setFile] = useState<Saved | null>(null);
+  // An unmodified example (the default included) holds no work, so it starts clean; a graph
+  // restored from autosave starts unsaved, since it lives in no file.
+  const [savedContent, setSavedContent] = useState<string | null>(() => {
+    const c = contentOf(boot);
+    return c === contentOf(defaultGraph()) ? c : null;
+  });
+  const [fileError, setFileError] = useState<string | null>(null);
   // Palette filtering + the `/` command palette (insert a node at the cursor).
   const [paletteFilter, setPaletteFilter] = useState("");
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -256,7 +289,7 @@ export default function App() {
     const prev = displayCache.current;
     const next = new Map<string, { sig: string; node: Node }>();
     const nodes = raw.nodes.map((n) => {
-      const sig = JSON.stringify({ p: n.position, t: n.type, s: n.selected ?? false, d: n.data });
+      const sig = JSON.stringify({ p: n.position, t: n.type, s: n.selected ?? false, m: n.measured, d: n.data });
       const hit = prev.get(n.id);
       if (hit && hit.sig === sig) {
         next.set(n.id, hit);
@@ -293,15 +326,18 @@ export default function App() {
     });
   }, []);
 
-  // We render DERIVED display nodes; persist position/remove/select back to the logical
-  // graph. Selection MUST be applied (React Flow is controlled — dropping `select`
-  // changes desyncs RF's internal selection from the nodes prop and makes the marquee
-  // flicker). `dimensions` is still left to RF, which measures via ResizeObserver and
-  // merges by node id; combined with the identity-stable `display` above, applying
-  // `select` no longer churns node objects, so there is no recompute loop.
+  // We render DERIVED display nodes; persist position/remove/select/dimensions back to the
+  // logical graph. React Flow is controlled, so whatever it reports must come back on the
+  // nodes prop: dropping `select` desyncs its selection (the marquee flickers), and dropping
+  // `dimensions` leaves nodes without `measured`. React Flow rebuilds a node's internals from
+  // the node object whenever that object changes (every frame of a drag), so a node without
+  // `measured` loses its handle bounds each frame: it warns "drag a node that is not
+  // initialized" (#015), re-measures (the ResizeObserver loop error) and flickers. `measured`
+  // is in the display signature above so the stable-identity cache passes it through; it is
+  // not saved (graphDocument keeps id/type/position/data) and not in the run signature.
   const onDisplayNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      const apply = changes.filter((c) => c.type === "position" || c.type === "remove" || c.type === "select");
+      const apply = changes.filter((c) => c.type === "position" || c.type === "remove" || c.type === "select" || c.type === "dimensions");
       if (apply.length) setContainerNodes((ns) => applyNodeChanges(apply, ns));
     },
     [setContainerNodes],
@@ -654,22 +690,110 @@ export default function App() {
     setError(null);
   }, []);
 
-  const loadExample = useCallback(
-    (ex: Example) => {
+  // Replace the whole graph (an example, a file, or a new blank start).
+  const loadGraph = useCallback(
+    (g: GraphState) => {
       setPlaying(false);
       sim.current.clear();
       setPath([ROOT_SCOPE]);
-      setNodes(ex.nodes);
-      setEdges(ex.edges);
-      setDefs(ex.defs ?? {});
-      setSelectedId(ex.sink.node);
-      setSelectedPort(ex.sink.port ?? null);
+      setNodes(g.nodes);
+      setEdges(g.edges);
+      setDefs(g.defs);
+      setSelectedId(g.sink?.node ?? null);
+      setSelectedPort(g.sink?.port ?? null);
       setLive(false);
       setValue(null);
       setError(null);
+      idSeq.current = Math.max(idSeq.current, nextIdSeq(g));
     },
     [setNodes, setEdges],
   );
+  const startFrom = useCallback(
+    (g: GraphState) => {
+      loadGraph(g);
+      setFile(null);
+      setSavedContent(contentOf(g));
+    },
+    [loadGraph],
+  );
+
+  // ── Save / load ────────────────────────────────────────────────────────────
+  const graphState = useMemo<GraphState>(
+    () => ({ nodes, edges, defs, sink: selectedId ? { node: selectedId, port: selectedPort ?? undefined } : null }),
+    [nodes, edges, defs, selectedId, selectedPort],
+  );
+  const content = useMemo(() => contentOf(graphState), [graphState]);
+  const dirty = content !== savedContent;
+  const confirmDiscard = useCallback(() => !dirty || window.confirm("Discard unsaved changes?"), [dirty]);
+
+  const loadExample = useCallback(
+    (ex: Example) => {
+      if (confirmDiscard()) startFrom({ nodes: ex.nodes, edges: ex.edges, defs: ex.defs ?? {}, sink: ex.sink });
+    },
+    [confirmDiscard, startFrom],
+  );
+
+  // Autosave shortly after the graph stops changing (a drag changes it every frame).
+  useEffect(() => {
+    const t = window.setTimeout(() => writeAutosave(serializeGraph(graphState)), 400);
+    return () => window.clearTimeout(t);
+  }, [graphState]);
+
+  const reportFileError = useCallback((what: string, e: unknown) => {
+    if (isPickerCancel(e)) return;
+    setFileError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+  }, []);
+
+  const saveFile = useCallback(
+    async (saveAs: boolean) => {
+      setFileError(null);
+      try {
+        const saved = await saveGraphFile(serializeGraph(graphState), file?.name ?? "graph.graph.json", saveAs ? undefined : file?.handle);
+        setFile(saved);
+        setSavedContent(contentOf(graphState));
+      } catch (e) {
+        reportFileError("Could not save", e);
+      }
+    },
+    [graphState, file, reportFileError],
+  );
+
+  const openFile = useCallback(async () => {
+    setFileError(null);
+    if (!confirmDiscard()) return;
+    try {
+      const opened = await openGraphFile();
+      const g = parseGraph(opened.text);
+      loadGraph(g);
+      setFile({ name: opened.name, handle: opened.handle });
+      setSavedContent(contentOf(g));
+    } catch (e) {
+      reportFileError("Could not open", e);
+    }
+  }, [confirmDiscard, loadGraph, reportFileError]);
+
+  const newGraph = useCallback(() => {
+    if (!confirmDiscard()) return;
+    startFrom(defaultGraph());
+    setFileError(null);
+  }, [confirmDiscard, startFrom]);
+
+  // Cmd/Ctrl+S saves, adding Shift saves as; Cmd/Ctrl+O opens.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
+        e.preventDefault();
+        void saveFile(e.shiftKey);
+      } else if (key === "o") {
+        e.preventDefault();
+        void openFile();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [saveFile, openFile]);
 
   // The play loop: advance one tick per animation frame while `playing`. Awaiting
   // each tick paces the loop to GPU throughput. Restarts if the graph/selection
@@ -709,6 +833,41 @@ export default function App() {
         <aside className="palette">
           <h1>GPU graph composer</h1>
           <p className="muted">Wire ops, select a node, pull its output. Edges only connect matching port types.</p>
+          <div className="file-bar">
+            <span
+              className="file-name"
+              title={
+                file
+                  ? file.handle
+                    ? "Save writes back to this file"
+                    : "Save downloads a copy"
+                  : "Not saved to a file yet (autosaved in this browser)"
+              }
+            >
+              {file?.name ?? "Untitled"}
+              {dirty && (
+                <span className="file-dirty" title="Unsaved changes">
+                  {" "}
+                  ●
+                </span>
+              )}
+            </span>
+            <span className="file-actions">
+              <button onClick={newGraph} title="Start a new graph">
+                New
+              </button>
+              <button onClick={() => void openFile()} title="Open a saved graph (⌘O)">
+                Open…
+              </button>
+              <button onClick={() => void saveFile(false)} title="Save (⌘S)">
+                Save
+              </button>
+              <button onClick={() => void saveFile(true)} title="Save to a new file (⇧⌘S)">
+                Save as…
+              </button>
+            </span>
+            {fileError && <p className="file-error">{fileError}</p>}
+          </div>
           <h2>Examples</h2>
           {EXAMPLES.map((ex) => (
             <button key={ex.label} className="palette-btn" title="Load this graph" onClick={() => loadExample(ex)}>

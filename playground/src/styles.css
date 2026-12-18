@@ -60,6 +60,47 @@ body {
   font-size: 12px;
 }
 
+.file-bar {
+  margin: 8px 0 4px;
+  padding: 6px 8px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.file-name {
+  display: block;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-dirty {
+  color: var(--accent);
+}
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.file-actions button {
+  padding: 2px 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.file-actions button:hover {
+  border-color: var(--accent);
+}
+.file-error {
+  margin: 6px 0 0;
+  color: #ff8a8a;
+  font-size: 12px;
+}
+
 .palette-btn {
   display: block;
   width: 100%;
