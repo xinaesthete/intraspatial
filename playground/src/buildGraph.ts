@@ -1,15 +1,13 @@
-// Turn the React Flow canvas (nodes + edges) into the runtime's Graph IR, then pull
-// or advance a chosen output. The canvas state is the explicit graph; this is the
-// adapter that hands it to the executor.
+// Turn the React Flow canvas into a graph document, build it with the core's `buildGraph`, then pull
+// or advance a chosen output. The canvas state is the explicit graph; `canvasToDoc` says what of it
+// runs, and the generated sources join the build as host ops.
 import type { Edge, Node } from "@xyflow/react";
-import type { FeedbackHandle, FieldValue, GpuField, GraphMemo, SimState } from "../../src/gpu/graph";
-import { advance, createSimState, Graph, pull } from "../../src/gpu/graph";
+import type { FieldValue, GpuField, GraphMemo, GraphProblem, SimState } from "../../src/gpu/graph";
+import { advance, buildGraph as buildDoc, createSimState, type Graph, GraphDocError, pull } from "../../src/gpu/graph";
 import { browserBackend } from "../../src/gpu/graph/backend.browser";
-import { isOpNode, resolveSource } from "./grouping";
-import { getSource, isSource } from "./sources";
+import { canvasToDoc, SOURCE_HOST_OPS } from "./canvasDoc";
 import { getSpec } from "./specs";
 import type { DefLibrary } from "./subgraphs";
-import { expandInstances } from "./subgraphs";
 
 export interface NodeData {
   opName: string;
@@ -19,6 +17,7 @@ export interface NodeData {
 
 export interface BuildResult {
   graph: Graph;
+  /** Each canvas op node's output handles (an expanded instance's ops as `inst/orig`). */
   produced: Map<string, Record<string, GpuField>>;
 }
 
@@ -28,103 +27,30 @@ export function graphHasFeedback(nodes: Node[]): boolean {
   return nodes.some((n) => (n.data as unknown as NodeData).opName === FEEDBACK);
 }
 
-/** Build the Graph IR; `produced` maps each canvas node id to its output handles.
- *  Feedback nodes are built from their `init` only; the `next` (loop-closing) edge is
- *  wired in a second pass once its producer exists. Instances of reusable subgraphs are
- *  expanded (inlined, namespaced) first, so only ops/groups/interfaces reach the flatten. */
-export function buildGraph(inputNodes: Node[], inputEdges: Edge[], defs: DefLibrary = {}): BuildResult {
-  const { nodes: allNodes, edges: allEdges } = expandInstances(inputNodes, inputEdges, defs);
-  // Flatten the subnet hierarchy: only real ops execute. For every edge that lands on
-  // a real op input, resolve its source back through any input/output/group
-  // pass-throughs to the real producer (resolveSource handles nesting). The result is
-  // a plain op→op edge list.
-  const nodes = allNodes.filter(isOpNode);
-  const opIds = new Set(nodes.map((n) => n.id));
-  const edges: Edge[] = [];
-  for (const e of allEdges) {
-    if (!opIds.has(e.target)) continue; // only edges feeding a real op input
-    const rs = resolveSource(allNodes, allEdges, e.source, e.sourceHandle ?? "out");
-    if (rs && opIds.has(rs.node))
-      edges.push({ id: e.id, source: rs.node, sourceHandle: rs.port, target: e.target, targetHandle: e.targetHandle });
+/** Build the canvas into a runtime graph. Throws with every problem the document has, each named by
+ *  its node's label. */
+export function buildGraph(nodes: Node[], edges: Edge[], defs: DefLibrary = {}): BuildResult {
+  const doc = canvasToDoc(nodes, edges, defs);
+  try {
+    const { graph, outputs } = buildDoc(doc, { hostOps: SOURCE_HOST_OPS });
+    return { graph, produced: outputs };
+  } catch (e) {
+    if (!(e instanceof GraphDocError)) throw e;
+    const ops = new Map(doc.nodes.map((n) => [n.id, n.op]));
+    throw new Error(e.problems.map((p) => describeProblem(p, ops)).join("\n"));
   }
+}
 
-  const graph = new Graph();
-  const produced = new Map<string, Record<string, GpuField>>();
-  const feedbacks = new Map<string, FeedbackHandle>();
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const visiting = new Set<string>();
-  const done = new Set<string>();
-
-  const edgeTo = (id: string, port: string) => edges.find((e) => e.target === id && e.targetHandle === port);
-  const handleOf = (e: Edge) => produced.get(e.source)?.[e.sourceHandle ?? ""];
-
-  const build = (id: string) => {
-    const node = byId.get(id);
-    if (!node) throw new Error(`buildGraph: no node ${id}`);
-    const data = node.data as unknown as NodeData;
-    const params = data.params ?? {};
-
-    if (isSource(data.opName)) {
-      const source = getSource(data.opName)?.make(graph, params);
-      if (!source) throw new Error(`Unexpected: failed to produce source '${id}' for op '${data.opName}'`);
-      produced.set(id, source);
-      return;
-    }
-
-    if (data.opName === FEEDBACK) {
-      const initEdge = edgeTo(id, "init");
-      if (!initEdge) throw new Error("Feedback: its init (seed) is not connected");
-      const init = handleOf(initEdge);
-      if (!init) throw new Error("Feedback: upstream init output missing");
-      const fb = graph.feedback(init, id); // stable key = canvas node id
-      feedbacks.set(id, fb);
-      produced.set(id, { state: fb.state });
-      return; // `next` wired later
-    }
-
-    const spec = getSpec(data.opName);
-    const inputs: Record<string, GpuField> = {};
-    for (const port of spec.inputs) {
-      const e = edgeTo(id, port.name);
-      if (!e) throw new Error(`${spec.label}: input “${port.name}” is not connected`);
-      const handle = handleOf(e);
-      if (!handle) throw new Error(`${spec.label}: upstream output “${e.sourceHandle}” missing`);
-      inputs[port.name] = handle;
-    }
-    const outs = graph.op(data.opName, inputs, params);
-    const map: Record<string, GpuField> = {};
-    spec.outputs.forEach((o, i) => {
-      const out = outs[i];
-      if (!out) throw new Error(`missing out ${i}`);
-      map[o.name] = out;
-    });
-    produced.set(id, map);
-  };
-
-  const visit = (id: string) => {
-    if (done.has(id)) return;
-    if (visiting.has(id)) throw new Error("buildGraph: cycle detected (a cycle must pass through a feedback node)");
-    visiting.add(id);
-    const isFeedback = (byId.get(id)?.data as unknown as NodeData)?.opName === FEEDBACK;
-    // For feedback, only follow `init` — the `next` back-edge is cut here too.
-    for (const e of edges.filter((ed) => ed.target === id && (!isFeedback || ed.targetHandle === "init"))) visit(e.source);
-    visiting.delete(id);
-    build(id);
-    done.add(id);
-  };
-
-  for (const n of nodes) visit(n.id);
-
-  // Second pass: close each feedback loop now that downstream handles exist.
-  for (const [id, fb] of feedbacks) {
-    const nextEdge = edgeTo(id, "next");
-    if (nextEdge) {
-      const next = handleOf(nextEdge);
-      if (next) fb.close(next);
-    }
+function describeProblem(p: GraphProblem, ops: ReadonlyMap<string, string>): string {
+  const op = p.node === undefined ? undefined : ops.get(p.node);
+  if (op === undefined) return p.message;
+  let label = op;
+  try {
+    label = getSpec(op).label;
+  } catch {
+    // an unknown op: the message names it
   }
-
-  return { graph, produced };
+  return `${label} (${p.node}): ${p.message}`;
 }
 
 function pickHandle(produced: BuildResult["produced"], nodeId: string, port?: string): GpuField {

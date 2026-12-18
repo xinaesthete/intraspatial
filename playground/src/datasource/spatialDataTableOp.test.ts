@@ -10,9 +10,14 @@ vi.mock("./cellTable", async (importOriginal) => ({
 
 import { ZARRAY_KEY } from "zarrextra";
 import type { FieldValue, ParamSpec } from "../../../src/gpu/graph";
-import { openedSpatialData, openSpatialData, readCellTable, readObsColumn, syntheticCellTable } from "./cellTable";
 import { SOURCE_VALUE_NAME } from "./spatialDataSource";
-import { spatialDataTableOp as op } from "./spatialDataTableOp";
+
+// The CPU suite shares one process and module cache (`isolate: false`), so another file may already
+// have loaded the real `./cellTable` (the composer's examples register this op). Drop the cache and
+// import afresh, so this op is bound to the mock whatever ran first.
+vi.resetModules();
+const { openedSpatialData, openSpatialData, readCellTable, readObsColumn, syntheticCellTable } = await import("./cellTable");
+const { spatialDataTableOp: op } = await import("./spatialDataTableOp");
 
 // A consolidated tree as zarrextra builds it: groups are plain objects, a leaf has `get()` and its
 // (zarr v3) array metadata under `ZARRAY_KEY`.

@@ -126,20 +126,32 @@ const lifted = new WeakMap<OpType, OpDescriptor<z.ZodObject, Kind>>();
 export function descriptorOf(op: OpType): OpDescriptor<z.ZodObject, Kind> {
   if (op.descriptor) return op.descriptor;
   let d = lifted.get(op);
-  if (d) return d;
-  d = {
-    name: op.name,
-    version: op.version ?? 1,
-    label: op.label,
-    describe: op.describe,
-    category: op.category,
-    help: op.help,
-    inputs: op.inputs,
-    outputs: op.outputs,
-    params: schemaOfSpecs(op.params),
-  };
-  lifted.set(op, d);
+  if (!d) {
+    d = descriptorFromSpecs(op);
+    lifted.set(op, d);
+  }
   return d;
+}
+
+/** What `descriptorFromSpecs` reads: an op's fields with its params as `ParamSpec`s. */
+export type SpecFields = Pick<OpType, "name" | "label" | "describe" | "category" | "help" | "inputs" | "outputs" | "params"> & {
+  version?: number;
+};
+
+/** A descriptor from fields declared the older way, params as `ParamSpec`s: how a host lifts a node
+ *  kind of its own (the playground's generated sources) without writing a zod schema. */
+export function descriptorFromSpecs(f: SpecFields): OpDescriptor<z.ZodObject, Kind> {
+  return {
+    name: f.name,
+    version: f.version ?? 1,
+    label: f.label,
+    describe: f.describe,
+    category: f.category,
+    help: f.help,
+    inputs: f.inputs,
+    outputs: f.outputs,
+    params: schemaOfSpecs(f.params),
+  };
 }
 
 const defaults = new WeakMap<OpType, Params>();

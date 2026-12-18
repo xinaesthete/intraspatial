@@ -82,11 +82,21 @@ A graph as a document is `GraphDoc { schemaVersion, nodes }`, each node
 | `PortDecl.delayed` | `descriptor.ts` | an input read from the previous tick (feedback's `next`), the only place a cycle may close |
 | `buildGraph(doc, { resolveRef, hostOps })` | `buildDoc.ts` | validates, then builds a `Graph`; host refs go to the host's resolver, ops the registry lacks come from the host with their descriptors |
 
-The composer's save file (`playground/src/graphDocument.ts`) is not yet one: it saves React Flow's
-nodes and edges. It becomes a `GraphDoc` plus its layout.
+The composer builds and saves through it. `playground/src/canvasDoc.ts` turns the canvas into a
+`GraphDoc`, expanding subgraph instances so the document holds only ops (an instance's ops get ids
+`instance/inner`), and the composer's `buildGraph` is core's, with its sources passed as host ops.
+Its save file (version 2) holds the `graph` beside the `canvas` (React Flow's nodes, edges, defs and
+preview sink), which it reads first; a bare `GraphDoc` loads too, laid out in columns by producer
+depth. Version 1 files still load. The canvas cannot yet show port groups or host refs, and refuses a
+document that has them.
+
+Two changes came with it. `descriptorFromSpecs` lifts a descriptor from `ParamSpec`s without an
+`OpType` (the composer's sources). Feedback's `next` is optional, as the composer always let it be:
+unwired, the loop holds its first value.
 
 ## Not decided here
 
 - The port-kind list (`K` is an open string) and running MDV ops on this runtime: the convergence
   map's.
-- Subgraph definitions in a document: kept as `defs`, or expanded before a reader sees them.
+- Subgraph definitions in a document. The composer expands them into the `graph` and keeps `defs`
+  only in its canvas, so a document read alone loses the grouping, not the computation.

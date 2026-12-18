@@ -10,7 +10,7 @@ export const feedbackOp: OpType = {
   describe: "Outputs the previous tick's value (seeded by init); wire next to close the loop.",
   inputs: [
     { name: "init", kind: "any" },
-    { name: "next", kind: "any", delayed: true },
+    { name: "next", kind: "any", delayed: true, optional: true },
   ],
   outputs: [{ name: "state", kind: "any", dtype: "f32" }],
   params: [],

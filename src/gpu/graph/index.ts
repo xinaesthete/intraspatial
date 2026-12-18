@@ -19,8 +19,8 @@ export {
   simStateBytes,
   simStateValue,
 } from "./executor";
-export type { OpRuntime } from "./defineOp";
-export { defineOp, descriptorOf, paramSpecsOf } from "./defineOp";
+export type { OpRuntime, SpecFields } from "./defineOp";
+export { defineOp, descriptorFromSpecs, descriptorOf, paramSpecsOf } from "./defineOp";
 export type {
   GroupMember,
   GroupMembers,

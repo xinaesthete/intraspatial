@@ -48,7 +48,7 @@ So the first step, worth doing whatever happens to MCP:
 | the composer's file | playground | Becomes `GraphDoc` plus layout (positions, subgraph defs, preview sink) |
 
 Subgraph definitions (`defs`) are the open part: in the doc, or expanded before an agent sees it.
-Expanding is simpler and loses nothing an agent needs.
+Expanding is simpler and loses nothing an agent needs; the composer expands them now.
 
 ## Host refs
 
@@ -303,8 +303,9 @@ tools can come before the tile.
 
 1. **Node container in core.** `GraphDoc`, `validateGraph`, `buildGraph`; the composer saves
    through it. Useful without MCP, and the shape MDV reads. Started 2026-12-18: the container,
-   validation and build are in core (ADR-0026, "The node container"); the composer does not save
-   through it yet.
+   validation and build are in core (ADR-0026, "The node container"), and the composer builds
+   through it and saves the `GraphDoc` beside its canvas (save format 2). Left: port groups and
+   host refs on the canvas.
 2. **Descriptors and statistics.** Categories and help in core; the fields above on analysis ops;
    the first recipes. The statistics as ops, once their prerequisites land: derived outputs and a
    domain value for cross-PCF, then port groups, the `table` kind and the repeat node for the rest. Useful to
