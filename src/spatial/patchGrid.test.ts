@@ -272,6 +272,107 @@ describe("units, layers and labels", () => {
     ]);
   });
 
+  it("axisStarts with a phase: SIMBA's start rule with the first start moved back", () => {
+    // Expected values from a Python reference: SIMBA's `_axis_starts` with
+    // `first_start = min(max(min_index - phi, 0), max_start)`.
+    const cases: [number[], [number, boolean][]][] = [
+      [
+        [10, 33, 100, 10, 5, 3],
+        [
+          [7, false],
+          [12, false],
+          [17, false],
+          [22, false],
+          [23, true],
+        ],
+      ],
+      // Clamped at the image's near edge: the phase is absorbed.
+      [
+        [2, 40, 100, 10, 5, 4],
+        [
+          [0, false],
+          [5, false],
+          [10, false],
+          [15, false],
+          [20, false],
+          [25, false],
+          [30, false],
+        ],
+      ],
+      // A narrow component's one patch does not move.
+      [[10, 14, 100, 10, 5, 4], [[4, false]]],
+      // Starts clamped into the image at the far side; the trailing start stays flush.
+      [
+        [95, 130, 120, 10, 5, 2],
+        [
+          [93, false],
+          [98, false],
+          [103, false],
+          [108, false],
+          [110, true],
+        ],
+      ],
+      // An exact fit at phase 0 gains a trailing edge patch at phase 2.
+      [
+        [10, 30, 100, 10, 5, 0],
+        [
+          [10, false],
+          [15, false],
+          [20, false],
+        ],
+      ],
+      [
+        [10, 30, 100, 10, 5, 2],
+        [
+          [8, false],
+          [13, false],
+          [18, false],
+          [20, true],
+        ],
+      ],
+    ];
+    for (const [[lo, hi, extent, size, stride, phase], want] of cases) {
+      expect(axisStarts(lo!, hi!, extent!, size!, stride!, phase)).toEqual(want);
+    }
+    expect(axisStarts(10, 33, 100, 10, 5, 0)).toEqual(axisStarts(10, 33, 100, 10, 5));
+  });
+
+  it("patchGrid phase: 0 is SIMBA's grid, others shift each component's lattice", () => {
+    const w = 120;
+    const h = 90;
+    const data = new Uint8Array(w * h);
+    // Two components: a wide block and a narrow one.
+    for (let y = 10; y < 70; y++) for (let x = 20; x < 100; x++) data[y * w + x] = 1;
+    for (let y = 75; y < 85; y++) for (let x = 5; x < 12; x++) data[y * w + x] = 1;
+    const footprint = maskRuns(data, w, h);
+    const base = patchGrid({ footprint, size: 20, stride: 10 });
+    expect(patchGrid({ footprint, size: 20, stride: 10, phase: 0 }).candidates).toEqual(base.candidates);
+    expect(patchGrid({ footprint, size: 20, stride: 10, phase: [0, 0] }).candidates).toEqual(base.candidates);
+
+    const shifted = patchGrid({ footprint, size: 20, stride: 10, phase: [3, 7] });
+    expect(shifted.phasePx).toEqual({ x: 3, y: 7 });
+    const interior = shifted.candidates.filter((p) => !p.edge && p.x0 >= 15);
+    // Interior starts of the wide component sit on 20 − 3 + 10k in x and 10 − 7 + 10k in y.
+    expect(interior.every((p) => (p.x0 - 17) % 10 === 0 && (p.y0 - 3) % 10 === 0)).toBe(true);
+    // The narrow component's patch is where it was.
+    const narrow = (g: typeof base) => g.candidates.filter((p) => p.x0 < 15).map(({ x0, y0, x1, y1 }) => [x0, y0, x1, y1]);
+    expect(narrow(shifted)).toEqual(narrow(base));
+    // Candidates stay in (y0, x0) order, and ids number them in that order.
+    const c = shifted.candidates;
+    expect(c.slice(1).every((p, i) => p.y0 > c[i]!.y0 || (p.y0 === c[i]!.y0 && p.x0 > c[i]!.x0))).toBe(true);
+    expect(c.map((p) => p.id)).toEqual(c.map((_, i) => i));
+
+    // In µm, by the pixel size; outside [0, stride) is an error.
+    expect(patchGrid({ footprint, size: 40, stride: 20, units: "um", pixelSize: 2, phase: [6, 14] }).phasePx).toEqual({ x: 3, y: 7 });
+    // Every phase in [0, stride) in µm lands in [0, stride) in pixels: a sub-pixel phase can round
+    // to 0, and one that would round up to the stride is the last pixel before it.
+    const um = (phase: number) => patchGrid({ footprint, size: 40, stride: 20, units: "um", pixelSize: 2, phase }).phasePx.x;
+    expect([0.5, 1, 6, 19, 19.5, 19.99].map(um)).toEqual([0, 1, 3, 9, 9, 9]);
+    expect(() => um(20)).toThrow(/phase/);
+    expect(() => patchGrid({ footprint, size: 20, stride: 10, phase: 10 })).toThrow(/phase/);
+    expect(() => patchGrid({ footprint, size: 20, stride: 10, phase: -1 })).toThrow(/phase/);
+  });
+
   it("µm convert by the pixel size", () => {
     expect(toPixels(300, "um", 1)).toBe(300);
     expect(toPixels(300, "um", 2)).toBe(150);
