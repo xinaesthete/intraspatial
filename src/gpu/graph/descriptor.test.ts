@@ -306,7 +306,7 @@ describe("OpType as descriptor + runtime", () => {
 describe("runtime-free", () => {
   // A host imports intraspatial/graph/descriptor for the vocabulary alone: no TypeGPU, no WebGPU, no
   // registry. Only zod may be a value import.
-  it.each(["descriptor.ts", "defineOp.ts"])("%s imports values from zod only", (file) => {
+  it.each(["descriptor.ts", "defineOp.ts", "document.ts"])("%s imports values from zod only", (file) => {
     const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
     const valueImports = [...src.matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]);
     for (const spec of valueImports) expect(["zod", "./descriptor"]).toContain(spec);

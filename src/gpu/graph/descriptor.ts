@@ -133,6 +133,9 @@ export interface PortDecl<K extends string = string> {
   describe?: string;
   /** An input the op runs without. */
   optional?: boolean;
+  /** An input read from the previous tick, not this one (feedback's `next`). An edge into it may
+   *  close a cycle; every other cycle is an error (`validateGraph`). */
+  delayed?: boolean;
   dtype?: Dtype;
   /** For `kind: "bundle"`: which bundle type, and its parts' names (ADR-0023). */
   bundle?: { readonly name: string; readonly parts: readonly string[] };

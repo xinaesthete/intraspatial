@@ -302,7 +302,9 @@ tools can come before the tile.
 ## Phases
 
 1. **Node container in core.** `GraphDoc`, `validateGraph`, `buildGraph`; the composer saves
-   through it. Useful without MCP, and the shape MDV reads.
+   through it. Useful without MCP, and the shape MDV reads. Started 2026-12-18: the container,
+   validation and build are in core (ADR-0026, "The node container"); the composer does not save
+   through it yet.
 2. **Descriptors and statistics.** Categories and help in core; the fields above on analysis ops;
    the first recipes. The statistics as ops, once their prerequisites land: derived outputs and a
    domain value for cross-PCF, then port groups, the `table` kind and the repeat node for the rest. Useful to

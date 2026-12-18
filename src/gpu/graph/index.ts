@@ -60,6 +60,10 @@ export {
   portsNamed,
 } from "./descriptor";
 export type { DelayHandle, EdgeRef, FeedbackHandle, GraphNode } from "./graph";
+export type { BuildOptions, BuiltGraph, HostOp } from "./buildDoc";
+export { buildGraph, GraphDocError, lookupWith } from "./buildDoc";
+export type { DescriptorLookup, GraphDoc, GraphProblem, NodeDoc, ParseGraphDocResult, ValidateOptions } from "./document";
+export { GRAPH_DOC_SCHEMA_VERSION, graphDocSchema, parseGraphDoc, tickDependencies, validateGraph } from "./document";
 export { Graph } from "./graph";
 export type { Basis, Dtype, ElementType, FieldValue, GpuField, LeaseToken, NodeId, ResidentBuffer, Shape, ShapeKind } from "./handle";
 export {

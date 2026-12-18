@@ -2,7 +2,8 @@
 
 Status: **proposed** (2026-12-11), for [#98](https://github.com/xinaesthete/intraspatial/issues/98).
 Implementation: `src/gpu/graph/descriptor.ts` (the descriptor), `src/gpu/graph/defineOp.ts`
-(`OpType` ⇄ descriptor), `src/gpu/graph/ops/threshold.ts` (first op made from one).
+(`OpType` ⇄ descriptor), `src/gpu/graph/ops/threshold.ts` (first op made from one),
+`src/gpu/graph/document.ts` and `buildDoc.ts` (the node container, 2026-12-18).
 
 ## Decision
 
@@ -68,9 +69,24 @@ several outputs. It is only a name, though: the outputs stay separate values, wi
 - MDV's `inputs: Record<string, InputRef>` gains a second value form, a group's member list, when
   it adopts this: more than MDV#789's "relabel the kind tags", and only for nodes with a group.
 
+## The node container (2026-12-18)
+
+A graph as a document is `GraphDoc { schemaVersion, nodes }`, each node
+`NodeDoc { id, label?, op, opVersion, params, inputs: NodeInputs }`: MDV's `ComputedGraph` and
+`ComputedNodeSpec`, less MDV's own fields (`output`, `partition`, `live`, `materialised`).
+
+| Piece | Where | Does |
+|---|---|---|
+| `graphDocSchema`, `parseGraphDoc` | `document.ts`, zod only | the shape, and a schema version no newer than this code reads |
+| `validateGraph(doc, lookup)` | same | every problem at once, each with its node: ids, unknown ops, op version (newer an error, older a warning), params, inputs, edges to missing nodes or outputs, port kinds, host ref kinds, cycles |
+| `PortDecl.delayed` | `descriptor.ts` | an input read from the previous tick (feedback's `next`), the only place a cycle may close |
+| `buildGraph(doc, { resolveRef, hostOps })` | `buildDoc.ts` | validates, then builds a `Graph`; host refs go to the host's resolver, ops the registry lacks come from the host with their descriptors |
+
+The composer's save file (`playground/src/graphDocument.ts`) is not yet one: it saves React Flow's
+nodes and edges. It becomes a `GraphDoc` plus its layout.
+
 ## Not decided here
 
 - The port-kind list (`K` is an open string) and running MDV ops on this runtime: the convergence
   map's.
-- The serialised node container (`{ id, op, opVersion, params, inputs }`, `fromJSON`): the next
-  increment. Its `inputs` is `NodeInputs`.
+- Subgraph definitions in a document: kept as `defs`, or expanded before a reader sees them.
