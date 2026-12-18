@@ -12,6 +12,8 @@ import parquetWorkerUrl from "@spatialdata/core/parquet-worker?worker&url";
 import { storeReference } from "./localStores";
 
 const storeCache = new Map<string, Promise<SpatialData>>();
+/** The stores that have finished opening, for readers that must not wait (`openedSpatialData`). */
+const opened = new Map<string, SpatialData>();
 
 /**
  * Open a store ONCE, at the high level, and hand back the `SpatialData` to pass around.
@@ -36,11 +38,22 @@ export function openSpatialData(url: string): Promise<SpatialData> {
     storeCache.set(url, cached);
     // A failed open is not worth remembering: clicking Open again should try again.
     const attempt = cached;
-    attempt.catch(() => {
-      if (storeCache.get(url) === attempt) storeCache.delete(url);
-    });
+    attempt.then(
+      (sdata) => {
+        if (storeCache.get(url) === attempt) opened.set(url, sdata);
+      },
+      () => {
+        if (storeCache.get(url) === attempt) storeCache.delete(url);
+      },
+    );
   }
   return cached;
+}
+
+/** The store at `url` if it has already opened, else `undefined`. Never starts an open: for a UI
+ *  that describes what is there (a node's choices) without waiting on the network. */
+export function openedSpatialData(url: string): SpatialData | undefined {
+  return opened.get(url);
 }
 
 /**

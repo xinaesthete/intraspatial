@@ -98,8 +98,8 @@ is a `local:` key, resolved like a URL.
 
 | Question | Answer |
 |---|---|
-| Source UI | custom node body (like `GroupNode`) for store rows and picker, **and** a `"string"` `ParamType` for element nodes |
-| Dependent options | `paramsFor(current, upstream)`: the inspector lists the connected store's tables and columns |
+| Source UI | custom node body (like `GroupNode`) for store rows and picker. Element nodes' names are `z.string()` in the op's schema (ADR-0026), not a new `ParamType`; the inspector reads them from `controlsOf` |
+| Dependent options | `paramsFor(current, upstream)` on `OpType`, **synchronous**: an open store's consolidated metadata already lists its tables and columns (`describeOpenTables`), so nothing is fetched; a store still opening offers only the samples |
 | Ref kinds | tagged union: `{ kind: "url", url } \| { kind: "local", key }`; MDV adds its own kind |
 | Where | on #113's branch; `StorePanel` and the registry are deleted once the source node replaces them |
 

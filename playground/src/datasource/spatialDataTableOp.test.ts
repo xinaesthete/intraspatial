@@ -3,19 +3,35 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 vi.mock("./cellTable", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cellTable")>()),
   openSpatialData: vi.fn(),
-  listCellTables: vi.fn(),
+  openedSpatialData: vi.fn(),
   readCellTable: vi.fn(),
   readObsColumn: vi.fn(),
 }));
 
 import type { FieldValue, ParamSpec } from "../../../src/gpu/graph";
-import type { ColumnInfo, TableInfo } from "./cellTable";
-import { listCellTables, openSpatialData, readCellTable, readObsColumn, syntheticCellTable } from "./cellTable";
+import { openedSpatialData, openSpatialData, readCellTable, readObsColumn, syntheticCellTable } from "./cellTable";
 import { SOURCE_VALUE_NAME } from "./spatialDataSource";
 import { spatialDataTableOp as op } from "./spatialDataTableOp";
 
-const col = (name: string, kind: ColumnInfo["kind"]): ColumnInfo => ({ name, kind, score: 0 });
-const info = (name: string, columns: ColumnInfo[], hasCentroids = true): TableInfo => ({ name, nRows: 3, hasCentroids, columns });
+// A consolidated tree as zarrextra builds it: groups are plain objects, a leaf has `get()` and its
+// array metadata under a symbol key.
+const ZARRAY = Symbol("zarray");
+const leaf = (...shape: number[]) => ({ get: async () => ({}), [ZARRAY]: { shape } });
+const categorical = () => ({ codes: leaf(3), categories: leaf(2) });
+const SDATA = {
+  rootStore: {
+    tree: {
+      tables: {
+        no_centroids: { obs: { area: leaf(3) } },
+        cells: {
+          obsm: { spatial: leaf(3, 2) },
+          obs: { _index: leaf(3), cell_type: categorical(), region: categorical(), area: leaf(3), intensity: leaf(3) },
+        },
+        nuclei: { obsm: { spatial: leaf(3, 2) }, obs: { area: leaf(3) } },
+      },
+    },
+  },
+};
 
 const COLUMNS: Record<string, Float32Array> = {
   cell_type: Float32Array.of(0, 1, 2),
@@ -27,20 +43,10 @@ const COLUMNS: Record<string, Float32Array> = {
 beforeEach(() => {
   vi.mocked(openSpatialData)
     .mockReset()
-    .mockImplementation(async (key) => ({ key }) as never);
-  vi.mocked(listCellTables)
+    .mockResolvedValue(SDATA as never);
+  vi.mocked(openedSpatialData)
     .mockReset()
-    .mockResolvedValue([
-      info("no_centroids", [], false),
-      info("cells", [
-        col("_index", "categorical"),
-        col("cell_type", "categorical"),
-        col("region", "categorical"),
-        col("area", "numeric"),
-        col("intensity", "numeric"),
-      ]),
-      info("nuclei", [col("area", "numeric")]),
-    ]);
+    .mockReturnValue(SDATA as never);
   vi.mocked(readCellTable)
     .mockReset()
     .mockResolvedValue({ ...syntheticCellTable(), rowOrder: { xs: [1, 2, 3], ys: [4, 5, 6] } });
@@ -61,6 +67,11 @@ const data = (v: FieldValue) => Array.from(v.data!);
 describe("SpatialData table op", () => {
   it("keeps the same five ports as the cellTable source, so saved graphs survive", () => {
     expect(op.outputs.map((o) => o.name)).toEqual(["points", "type", "marker", "x", "y"]);
+  });
+
+  it("declares its names as free text in the schema, not as ParamSpecs", () => {
+    expect(op.params).toEqual([]);
+    expect(op.descriptor!.params.parse({})).toEqual({ sample: "", table: "", typeColumn: "", markerColumn: "" });
   });
 
   it("reads the first table with centroids and the first column of each kind by default", async () => {
@@ -114,29 +125,34 @@ describe("SpatialData table op", () => {
   });
 });
 
-describe("its params for a wired source", () => {
+describe("its controls for a wired source", () => {
   const byName = (specs: ParamSpec[]) => Object.fromEntries(specs.map((s) => [s.name, s]));
 
-  it("offers the store's samples, tables and columns as choices", async () => {
-    const p = byName(await op.paramsFor!({ table: "cells" }, [source("http://h/a", "http://h/b")]));
+  it("offers an open store's samples, tables and columns as choices, without waiting", () => {
+    const p = byName(op.paramsFor!({ table: "cells" }, [source("http://h/a", "http://h/b")]));
     expect(p.sample).toMatchObject({ type: "enum", options: ["s0", "s1"] });
     expect(p.table).toMatchObject({ type: "enum", options: ["cells", "nuclei"] });
     expect(p.typeColumn).toMatchObject({ type: "enum", options: ["cell_type", "region"] });
     expect(p.markerColumn).toMatchObject({ type: "enum", options: ["area", "intensity"] });
   });
 
-  it("lists the columns of the table the node holds", async () => {
-    const p = byName(await op.paramsFor!({ table: "nuclei" }, [source("http://h/a")]));
-    expect(p.typeColumn).toMatchObject({ type: "string" });
-    expect(p.markerColumn).toMatchObject({ type: "enum", options: ["area"] });
+  it("lists the columns of the table the node holds", () => {
+    const p = byName(op.paramsFor!({ table: "nuclei" }, [source("http://h/a")]));
+    expect(p.typeColumn!.options).toEqual([]);
+    expect(p.markerColumn!.options).toEqual(["area"]);
   });
 
-  it("keeps a held name the store lacks, so the inspector shows what the run will refuse", async () => {
-    const p = byName(await op.paramsFor!({ markerColumn: "gone" }, [source("http://h/a")]));
+  it("keeps a held name the store lacks, so the inspector shows what the run will refuse", () => {
+    const p = byName(op.paramsFor!({ markerColumn: "gone" }, [source("http://h/a")]));
     expect(p.markerColumn!.options).toEqual(["gone", "area", "intensity"]);
   });
 
-  it("fails with the run's message when nothing is wired", async () => {
-    await expect(op.paramsFor!({}, [undefined])).rejects.toThrow("connect a SpatialData source");
+  it("offers only the samples while the store is still opening", () => {
+    vi.mocked(openedSpatialData).mockReturnValue(undefined);
+    expect(op.paramsFor!({}, [source("http://h/a")]).map((s) => s.name)).toEqual(["sample"]);
+  });
+
+  it("offers nothing when nothing is wired", () => {
+    expect(op.paramsFor!({}, [undefined])).toEqual([]);
   });
 });

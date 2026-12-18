@@ -239,15 +239,13 @@ describe("review edge cases", () => {
     ]);
   });
 
-  it("carry a plain string param both ways", () => {
+  it("leave a free-text param to the JSON form, where controlsOf offers it", () => {
     const params = z.object({ table: z.string().default(""), kind: z.enum(["a", "b"]).default("a") });
-    expect(paramSpecsOf({ params })).toEqual([
-      { name: "table", type: "string", default: "" },
-      { name: "kind", type: "enum", default: "a", options: ["a", "b"] },
-    ]);
-    const lifted = descriptorOf({ ...thresholdOp, descriptor: undefined, params: [{ name: "table", type: "string", default: "cells" }] });
-    expect(lifted.params.parse({})).toEqual({ table: "cells" });
-    expect(() => lifted.params.parse({ table: 3 })).toThrow();
+    expect(paramSpecsOf({ params })).toEqual([{ name: "kind", type: "enum", default: "a", options: ["a", "b"] }]);
+    expect(controlsOf(defineDescriptor({ ...plain, inputs: [], params })).values.find((v) => v.name === "table")?.schema).toMatchObject({
+      type: "string",
+      default: "",
+    });
   });
 
   it("default a param no ParamSpec holds, as a fresh copy", () => {

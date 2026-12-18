@@ -2,7 +2,7 @@
 // palette, the custom node, and the inspector treat them the same way.
 
 import type { OpHelp, OpType, ParamSpec } from "../../src/gpu/graph";
-import { getOp, listOps, OTHER_CATEGORY } from "../../src/gpu/graph";
+import { controlsOf, descriptorOf, getOp, listOps, OTHER_CATEGORY } from "../../src/gpu/graph";
 import { OP_CATEGORY, OP_HELP } from "./opMeta";
 import { getSource, isSource, SOURCES } from "./sources";
 
@@ -26,8 +26,42 @@ export interface NodeSpec {
   inputs: PortMeta[];
   outputs: PortMeta[];
   params: ParamSpec[];
-  /** The op's `paramsFor`: params refined by what is wired in (a store's table names). */
+  /** Free-text params: in the op's schema but not its `ParamSpec`s, which have no string type
+   *  (ADR-0026: the schema is the source of truth). Read from `controlsOf`. */
+  textParams: TextParam[];
+  /** The op's `paramsFor`: controls refined by what is wired in (a store's table names). */
   paramsFor?: OpType["paramsFor"];
+}
+
+/** A free-text param, as the inspector renders it. */
+export interface TextParam {
+  name: string;
+  type: "text";
+  default: string;
+  describe?: string;
+}
+
+// `getSpec` runs per node per render, and deriving the JSON schema is not free.
+const textParamCache = new WeakMap<OpType, TextParam[]>();
+
+function textParamsOf(op: OpType): TextParam[] {
+  let cached = textParamCache.get(op);
+  if (!cached) {
+    cached = readTextParams(op);
+    textParamCache.set(op, cached);
+  }
+  return cached;
+}
+
+function readTextParams(op: OpType): TextParam[] {
+  return controlsOf(descriptorOf(op))
+    .values.filter((v) => v.schema.type === "string" && !Array.isArray(v.schema.enum))
+    .map((v) => ({
+      name: v.name,
+      type: "text",
+      default: typeof v.schema.default === "string" ? v.schema.default : "",
+      describe: v.schema.help,
+    }));
 }
 
 const categoryOf = (name: string, own?: string): string => own ?? OP_CATEGORY[name] ?? OTHER_CATEGORY;
@@ -46,6 +80,7 @@ export function getSpec(name: string): NodeSpec {
       inputs: [],
       outputs: s.outputs,
       params: s.params,
+      textParams: [],
     };
   }
   const op = getOp(name);
@@ -59,6 +94,7 @@ export function getSpec(name: string): NodeSpec {
     inputs: op.inputs.map((p) => ({ name: p.name, kind: String(p.kind), bundle: p.bundle })),
     outputs: op.outputs.map((p) => ({ name: p.name, kind: String(p.kind), bundle: p.bundle })),
     params: op.params,
+    textParams: textParamsOf(op),
     paramsFor: op.paramsFor,
   };
 }

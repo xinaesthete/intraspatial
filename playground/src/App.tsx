@@ -38,7 +38,7 @@ import { OpNode } from "./OpNode";
 import { type BundleInfo, PortHoverContext } from "./PortHover";
 import { Preview } from "./Preview";
 import { kindColor } from "./portKinds";
-import type { NodeSpec } from "./specs";
+import type { NodeSpec, TextParam } from "./specs";
 import { defaultParamsFor, getSpec, listOpSpecs, listSourceSpecs } from "./specs";
 import type { DefLibrary } from "./subgraphs";
 import {
@@ -576,10 +576,11 @@ export default function App() {
   );
   const nodeParams = useMemo<NodeParamsApi>(() => ({ setParam: setParamOf }), [setParamOf]);
 
-  // Params whose choices depend on what is wired in (`OpType.paramsFor`): pull the selected node's
-  // inputs and let the op refine its params. Keyed on the node's params and its direct upstream
-  // nodes, so dragging nodes around does not re-run it. A pull or refine that fails leaves the
-  // declared params in place and says why.
+  // Controls whose choices depend on what is wired in (`OpType.paramsFor`). Pulling the selected
+  // node's inputs is async (the executor), keyed on its direct upstream nodes so dragging does not
+  // re-pull; `paramsFor` itself is synchronous and runs every render, so a store that finishes
+  // opening after the pull shows its choices on the next render. A failed pull leaves the declared
+  // controls in place and says why.
   const selectedParams = selected && selectedSpec ? (selected.data as unknown as NodeData).params : undefined;
   const upstreamKey =
     selected && selectedSpec?.paramsFor
@@ -589,21 +590,25 @@ export default function App() {
             .map((e) => [e.targetHandle, e.source, e.sourceHandle, containerNodes.find((n) => n.id === e.source)?.data]),
         )
       : "";
-  const refinedParams = useAsync(
+  const upstreamValues = useAsync(
     async () => {
-      if (!selected || !selectedSpec?.paramsFor || !selectedParams) return undefined;
-      const upstream = await Promise.all(
+      if (!selected || !selectedSpec?.paramsFor) return undefined;
+      return Promise.all(
         selectedSpec.inputs.map((input) => {
           const e = containerEdges.find((x) => x.target === selected.id && x.targetHandle === input.name);
           return e ? runNode(nodes, edges, e.source, e.sourceHandle ?? undefined, memo.current, defs) : undefined;
         }),
       );
-      return selectedSpec.paramsFor(selectedParams, upstream);
     },
     // Keyed on content, not identity (see above).
-    [selectedSpec?.name, selected?.id, JSON.stringify(selectedParams), upstreamKey],
+    [selectedSpec?.name, selected?.id, upstreamKey],
     selected?.id,
   );
+  const refined =
+    selectedSpec?.paramsFor && selectedParams && upstreamValues.value ? selectedSpec.paramsFor(selectedParams, upstreamValues.value) : [];
+  const shownParams = selectedSpec
+    ? [...selectedSpec.params, ...selectedSpec.textParams].map((p) => refined.find((o) => o.name === p.name) ?? p)
+    : [];
 
   const runRef = useRef<() => void>(() => {});
   const run = useCallback(async () => {
@@ -1045,7 +1050,7 @@ export default function App() {
                   </div>
                 )}
                 <div className="params">
-                  {(refinedParams.value ?? selectedSpec.params).map((p) => (
+                  {shownParams.map((p) => (
                     <ParamControl
                       key={p.name}
                       spec={p}
@@ -1053,8 +1058,8 @@ export default function App() {
                       onChange={(v) => setParam(p.name, v)}
                     />
                   ))}
-                  {selectedSpec.params.length === 0 && <span className="muted">no parameters</span>}
-                  {selectedSpec.paramsFor && refinedParams.error && <p className="muted param-note">{refinedParams.error.message}</p>}
+                  {shownParams.length === 0 && <span className="muted">no parameters</span>}
+                  {upstreamValues.error && <p className="muted param-note">{upstreamValues.error.message}</p>}
                 </div>
 
                 {selectedSpec.outputs.length > 1 && (
@@ -1132,7 +1137,7 @@ function ParamControl({
   value,
   onChange,
 }: {
-  spec: import("../../src/gpu/graph").ParamSpec;
+  spec: import("../../src/gpu/graph").ParamSpec | TextParam;
   value: unknown;
   onChange: (v: unknown) => void;
 }) {
@@ -1159,7 +1164,7 @@ function ParamControl({
       </label>
     );
   }
-  if (spec.type === "string") {
+  if (spec.type === "text") {
     return (
       <label className="row">
         <span title={spec.describe}>{spec.name}</span>

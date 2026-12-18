@@ -60,7 +60,7 @@ function inclusiveRange(p: ParamJSONSchema, int: boolean): { min?: number; max?:
   };
 }
 
-/** The `ParamSpec[]` a descriptor's params imply. A param no `ParamType` holds (an array,
+/** The `ParamSpec[]` a descriptor's params imply. A param no `ParamType` holds (a string, an array,
  *  a record, a continuous number with an open bound) is left out: a UI reads it from
  *  `paramsJSONSchema` instead. */
 export function paramSpecsOf(desc: Pick<OpDescriptor, "params">): ParamSpec[] {
@@ -85,8 +85,6 @@ export function paramSpecsOf(desc: Pick<OpDescriptor, "params">): ParamSpec[] {
       spec = { ...common, type: "bool" };
     } else if (p.type === "string" && Array.isArray(p.enum)) {
       spec = { ...common, type: "enum", options: p.enum.map(String) };
-    } else if (p.type === "string") {
-      spec = { ...common, type: "string" };
     } else {
       continue;
     }
@@ -103,7 +101,6 @@ function dropUndefined<T extends object>(o: T): T {
 /** The zod type a `ParamSpec`'s type and bounds declare. */
 function zodTypeOfSpec(s: ParamSpec): z.ZodType {
   if (s.type === "bool") return z.boolean();
-  if (s.type === "string") return z.string();
   if (s.type === "enum") return s.options && s.options.length > 0 ? z.enum(s.options as [string, ...string[]]) : z.string();
   let n = s.type === "int" ? z.number().int() : z.number();
   if (s.min !== undefined) n = n.min(s.min);

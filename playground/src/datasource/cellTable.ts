@@ -25,14 +25,14 @@ import type { Graph } from "../../../src/gpu/graph/graph";
 import type { FieldProvenance, GpuField, ResolvedPlacement } from "../../../src/gpu/graph/handle";
 import { type Affine2, IDENTITY2, type NgffAxis, resolveNgffXY } from "../../../src/spatial/ngffTransform";
 import { makePointPattern, patternClouds } from "../../../src/spatial/pointPatterns";
-import { openSpatialData, storeTree } from "./spatialDataStore";
+import { openedSpatialData, openSpatialData, storeTree } from "./spatialDataStore";
 
 /** Default target table on the Leap034 store. */
 export const DEFAULT_CELL_TABLE = "Leap034_imc_cells";
 
 // The store is opened once, at the high level, and threaded by reference — see `spatialDataStore.ts`.
 // Re-exported so this module's callers (and `varMatrix`) keep a single datasource import.
-export { openSpatialData, storeTree };
+export { openedSpatialData, openSpatialData, storeTree };
 
 /** Pass as `typeColumn` to skip the split entirely and load every cell as ONE cloud.
  *
@@ -256,6 +256,43 @@ export async function readStrings1D(arr: ZarrArrayLike): Promise<string[]> {
     for (let i = 0; i < extent; i++) out[base + i] = String(chunk.data[i * stride]);
   }
   return out;
+}
+
+/** A table as the consolidated metadata describes it: no array is opened. */
+export interface OpenTableInfo {
+  readonly name: string;
+  readonly nRows: number;
+  /** Whether `obsm/spatial` has at least two columns of centroids. */
+  readonly hasCentroids: boolean;
+  readonly categorical: string[];
+  readonly numeric: string[];
+}
+
+/** A tree leaf's shape, from the array metadata zarrextra keeps on it. */
+function leafShape(node: unknown): number[] | undefined {
+  const meta = isLeaf(node) ? symbolAttrs(node, (v) => Array.isArray(v.shape)) : undefined;
+  return meta?.shape as number[] | undefined;
+}
+
+/**
+ * The tables of an OPEN store, with their columns by kind, read from the consolidated metadata the
+ * open already parsed. Synchronous on purpose: describing what a store holds (a node's choices)
+ * should not wait on the network. `listCellTables` reads arrays too, for category names and the
+ * cell-type guess; this does not need them.
+ */
+export function describeOpenTables(sdata: SpatialData): OpenTableInfo[] {
+  return Object.entries(storeTree(sdata).tables ?? {}).map(([name, node]) => {
+    const obsm = (node as Record<string, unknown>).obsm;
+    const spatial = leafShape(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined);
+    const columns = describeColumns((node as Record<string, unknown>).obs).filter((c) => c.name !== "_index");
+    return {
+      name,
+      nRows: spatial?.[0] ?? 0,
+      hasCentroids: (spatial?.[1] ?? 0) >= 2,
+      categorical: columns.filter((c) => c.kind === "categorical").map((c) => c.name),
+      numeric: columns.filter((c) => c.kind === "numeric").map((c) => c.name),
+    };
+  });
 }
 
 /**

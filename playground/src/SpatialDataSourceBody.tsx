@@ -2,7 +2,7 @@
 // Open folder / Open .zip to add one. Each row says whether its store opened, so a bad URL or a
 // `local:` key from before a reload shows up here, on the node that holds it.
 import { useContext, useEffect, useState } from "react";
-import { listCellTables, openSpatialData } from "./datasource/cellTable";
+import { describeOpenTables, openSpatialData } from "./datasource/cellTable";
 import { type SampleRef, sampleFor, samplesOf, type StoreRef, storeKey } from "./datasource/spatialDataSource";
 import { LocalStorePicker } from "./LocalStorePicker";
 import { NodeParamsContext } from "./NodeParams";
@@ -13,7 +13,7 @@ const DEFAULT_STORE = "http://localhost:5055/project/289/spatial/leap034_layers.
 type Status = { state: "opening" } | { state: "ready"; tables: number } | { state: "error"; message: string };
 
 /** Open each store and count its tables with centroids. `openSpatialData` caches per key, so the
- *  element nodes' later reads reuse these opens. */
+ *  element nodes' reads, and their inspector choices, reuse these opens. */
 function useStoreStatus(samples: readonly SampleRef[]): Map<string, Status> {
   const [status, setStatus] = useState(() => new Map<string, Status>());
   const keys = samples.map((s) => storeKey(s.store));
@@ -23,12 +23,10 @@ function useStoreStatus(samples: readonly SampleRef[]): Map<string, Status> {
     const set = (key: string, s: Status) => live && setStatus((m) => new Map(m).set(key, s));
     for (const key of keyList ? keyList.split("\n") : []) {
       set(key, { state: "opening" });
-      openSpatialData(key)
-        .then(listCellTables)
-        .then(
-          (tables) => set(key, { state: "ready", tables: tables.filter((t) => t.hasCentroids).length }),
-          (err: unknown) => set(key, { state: "error", message: err instanceof Error ? err.message : String(err) }),
-        );
+      openSpatialData(key).then(
+        (sdata) => set(key, { state: "ready", tables: describeOpenTables(sdata).filter((t) => t.hasCentroids).length }),
+        (err: unknown) => set(key, { state: "error", message: err instanceof Error ? err.message : String(err) }),
+      );
     }
     return () => {
       live = false;

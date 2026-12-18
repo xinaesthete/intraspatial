@@ -7,40 +7,49 @@
 //
 // Ports are FIXED and match the synthetic `cellTable` source's. Naming them after the store's
 // columns would read better and would drop every edge the moment another table was chosen, since an
-// edge names its port. The choice of column is a param instead.
-import type { FieldValue, OpType, ParamSpec, Params } from "../../../src/gpu/graph";
-import { listCellTables, NO_TYPE_COLUMN, openSpatialData, readCellTable, readObsColumn, type TableInfo } from "./cellTable";
-import { pickName, pickSample, type SampleRef, SOURCE_VALUE_NAME, sourcePayloadOf, storeKey } from "./spatialDataSource";
+// edge names its port. The choice of column is a param instead: free text in the schema, offered
+// as the store's real names by `paramsFor` once the store is open.
+import { z } from "zod";
+import type { FieldValue, ParamSpec, Params } from "../../../src/gpu/graph";
+import { defineDescriptor, defineOp } from "../../../src/gpu/graph";
+import {
+  describeOpenTables,
+  NO_TYPE_COLUMN,
+  type OpenTableInfo,
+  openedSpatialData,
+  openSpatialData,
+  readCellTable,
+  readObsColumn,
+} from "./cellTable";
+import { pickName, pickSample, SOURCE_VALUE_NAME, sourcePayloadOf, storeKey } from "./spatialDataSource";
 
 const OUTPUTS = ["points", "type", "marker", "x", "y"] as const;
 
-const PARAMS: ParamSpec[] = [
-  { name: "sample", type: "string", default: "", describe: "which of the source's stores; empty for the first" },
-  { name: "table", type: "string", default: "", describe: "a table with obsm/spatial centroids; empty for the first" },
-  { name: "typeColumn", type: "string", default: "", describe: "categorical obs column → `type`; empty for the first" },
-  { name: "markerColumn", type: "string", default: "", describe: "numeric obs column → `marker`; empty for the first" },
-];
+const descriptor = defineDescriptor({
+  name: "spatialDataTable",
+  version: 1,
+  label: "SpatialData table",
+  describe: "Cell centroids and two obs columns from one table of a SpatialData source.",
+  category: "Sources",
+  inputs: [{ name: "source", kind: "opaque", describe: `a ${SOURCE_VALUE_NAME} edge` }],
+  outputs: OUTPUTS.map((name) => ({ name, kind: "points" as const, dtype: "f32" as const })),
+  params: z.object({
+    sample: z.string().default("").meta({ help: "which of the source's stores; empty for the first" }),
+    table: z.string().default("").meta({ help: "a table with obsm/spatial centroids; empty for the first" }),
+    typeColumn: z.string().default("").meta({ help: "categorical obs column → `type`; empty for the first" }),
+    markerColumn: z.string().default("").meta({ help: "numeric obs column → `marker`; empty for the first" }),
+  }),
+});
 
-/** What a sample's store offers: its tables with centroids, and each table's columns by kind. */
-async function tablesOf(sample: SampleRef): Promise<TableInfo[]> {
-  const tables = await listCellTables(await openSpatialData(storeKey(sample.store)));
-  return tables.filter((t) => t.hasCentroids);
-}
-
-function columnsOf(info: TableInfo | undefined): { categorical: string[]; numeric: string[] } {
-  const cols = (info?.columns ?? []).filter((c) => c.name !== "_index");
-  return {
-    categorical: cols.filter((c) => c.kind === "categorical").map((c) => c.name),
-    numeric: cols.filter((c) => c.kind === "numeric").map((c) => c.name),
-  };
-}
+const withCentroids = (tables: OpenTableInfo[]) => tables.filter((t) => t.hasCentroids);
 
 const column = (n: number, data: Float32Array): FieldValue => ({ shape: { kind: "points", n }, dtype: "f32", data });
 
 async function readTable(source: FieldValue | undefined, params: Params): Promise<FieldValue[]> {
   const sample = pickSample(sourcePayloadOf(source), params.sample);
   const where = `in ${sample.id}`;
-  const tables = await tablesOf(sample);
+  const sdata = await openSpatialData(storeKey(sample.store));
+  const tables = withCentroids(describeOpenTables(sdata));
   const table = pickName(
     tables.map((t) => t.name),
     params.table,
@@ -48,11 +57,10 @@ async function readTable(source: FieldValue | undefined, params: Params): Promis
     where,
   );
   if (!table) throw new Error(`no table ${where} has obsm/spatial centroids`);
-  const { categorical, numeric } = columnsOf(tables.find((t) => t.name === table));
-  const typeColumn = pickName(categorical, params.typeColumn, "categorical column", `in ${table}`);
-  const markerColumn = pickName(numeric, params.markerColumn, "numeric column", `in ${table}`);
+  const info = tables.find((t) => t.name === table)!;
+  const typeColumn = pickName(info.categorical, params.typeColumn, "categorical column", `in ${table}`);
+  const markerColumn = pickName(info.numeric, params.markerColumn, "numeric column", `in ${table}`);
 
-  const sdata = await openSpatialData(storeKey(sample.store));
   // NO_TYPE_COLUMN: this wants the ROW ORDER, not the per-type split; the columns below are read
   // separately and stay aligned to the same rows.
   const order = (await readCellTable(sdata, { table, typeColumn: NO_TYPE_COLUMN })).rowOrder;
@@ -81,46 +89,42 @@ async function readTable(source: FieldValue | undefined, params: Params): Promis
   ];
 }
 
-/** Offer the names that exist as enums. A current value the store lacks stays in the list, so the
+/** An enum of the names that exist. A held name the store lacks stays in the list, so the
  *  inspector shows what the node holds and the run error says why it fails. */
-function choice(spec: ParamSpec, names: readonly string[], current: unknown): ParamSpec {
+function choice(name: string, help: string, names: readonly string[], current: unknown): ParamSpec {
   const held = typeof current === "string" && current !== "" && !names.includes(current) ? [current] : [];
-  const options = [...held, ...names];
-  return options.length > 0 ? { ...spec, type: "enum", options, default: names[0] ?? "" } : spec;
+  return { name, type: "enum", options: [...held, ...names], default: names[0] ?? "", describe: help };
 }
 
-async function paramsFor(current: Params, upstream: (FieldValue | undefined)[]): Promise<ParamSpec[]> {
-  const payload = sourcePayloadOf(upstream[0]);
-  const [sampleSpec, tableSpec, typeSpec, markerSpec] = PARAMS as [ParamSpec, ParamSpec, ParamSpec, ParamSpec];
-  const sampleIds = payload.samples.map((s) => s.id);
-  const samples = choice(sampleSpec, sampleIds, current.sample);
-  const sampleId = sampleIds.includes(current.sample as string) ? (current.sample as string) : sampleIds[0];
-  const sample = payload.samples.find((s) => s.id === sampleId);
-  if (!sample) return [samples, tableSpec, typeSpec, markerSpec];
+/** The held name if it exists, else the first: what `execute` would read. */
+const chosen = (names: readonly string[], current: unknown) =>
+  typeof current === "string" && names.includes(current) ? current : names[0];
 
-  const tables = await tablesOf(sample);
-  const tableNames = tables.map((t) => t.name);
-  const tableName = tableNames.includes(current.table as string) ? (current.table as string) : tableNames[0];
-  const { categorical, numeric } = columnsOf(tables.find((t) => t.name === tableName));
-  return [
-    samples,
-    choice(tableSpec, tableNames, current.table),
-    choice(typeSpec, categorical, current.typeColumn),
-    choice(markerSpec, numeric, current.markerColumn),
-  ];
+/** The store's samples, tables and columns, for a store that is already open. Nothing otherwise:
+ *  the free-text controls stay, and the source node is where an open is started and reported. */
+function paramsFor(current: Params, upstream: (FieldValue | undefined)[]): ParamSpec[] {
+  const source = upstream[0];
+  if (!source || source.shape.kind !== "opaque" || source.shape.name !== SOURCE_VALUE_NAME) return [];
+  const { samples } = sourcePayloadOf(source);
+  const ids = samples.map((s) => s.id);
+  const out = ids.length > 0 ? [choice("sample", "which of the source's stores", ids, current.sample)] : [];
+  const sample = samples.find((s) => s.id === chosen(ids, current.sample));
+  const sdata = sample && openedSpatialData(storeKey(sample.store));
+  if (!sdata) return out;
+
+  const tables = withCentroids(describeOpenTables(sdata));
+  const names = tables.map((t) => t.name);
+  const table = tables.find((t) => t.name === chosen(names, current.table));
+  out.push(choice("table", "a table with obsm/spatial centroids", names, current.table));
+  out.push(choice("typeColumn", "categorical obs column → `type`", table?.categorical ?? [], current.typeColumn));
+  out.push(choice("markerColumn", "numeric obs column → `marker`", table?.numeric ?? [], current.markerColumn));
+  return out;
 }
 
-export const spatialDataTableOp: OpType = {
-  name: "spatialDataTable",
-  label: "SpatialData table",
-  describe: "Cell centroids and two obs columns from one table of a SpatialData source.",
-  category: "Sources",
-  inputs: [{ name: "source", kind: "opaque", describe: `a ${SOURCE_VALUE_NAME} edge` }],
-  outputs: OUTPUTS.map((name) => ({ name, kind: "points" as const, dtype: "f32" as const })),
-  params: PARAMS,
+export const spatialDataTableOp = defineOp(descriptor, {
   paramsFor,
   // The row count is in the store, not knowable until the read; the executor stamps the real shape
   // (as `umapLayout` does).
   inferShapes: () => OUTPUTS.map(() => ({ kind: "points" as const, n: 0 })),
   execute: async (_ctx, inputs, params) => readTable(inputs[0], params),
-};
+});
