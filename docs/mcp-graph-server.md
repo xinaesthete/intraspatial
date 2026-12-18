@@ -187,7 +187,8 @@ not in grid cells.
 ### The work
 
 - Register the spatial statistics as ops, starting from MDV's descriptors for cross-PCF, anchor
-  screen, patch grid and zonal statistics where they overlap.
+  screen, patch grid and zonal statistics where they overlap. This waits on the runtime work
+  below.
 - Move categories and help from the playground into the descriptors, and register the analysis
   packs in core.
 - Fill in port `describe`, param help and the new fields: analysis ops first, simulation last.
@@ -195,6 +196,26 @@ not in grid cells.
   `list_ops` and `describe_op` builds a sensible graph for each. Biology first, written with
   biologists rather than invented. Then a second domain, even a small one: it is the check that
   the primitives stayed domain-neutral.
+
+### Before the statistics can be ops
+
+No decision keeps them out of the graph. They were written as functions over host arrays that
+return host arrays (`crossPCFGpu` takes `LabelledCells` and returns `{ r, g, counts }` as
+`number[]`), for `playground/cellstats.html`, the parity scripts and MDV. The graph cannot yet
+express what they need:
+
+| Prerequisite | Needed by | Where it stands |
+| --- | --- | --- |
+| **Port groups, optional inputs, derived outputs** in the GPU runtime | zonal statistics (any number of channels), anchor screen (any number of features), cross-PCF (a types × types × bins result whose size follows from the input), any op with an optional mask or domain | in the descriptor (ADR-0026); `defineOp` refuses them, and the executor and `GraphNode` change when an op needs them |
+| **A domain value**: the region the data covers, as a mask or polygon on a value | density ρ = N / \|ROI\|, edge correction (`muspan-cell-stats-plan.md` §5) | no extent or support in the value lattice (ADR-0005 `support`, ADR-0018 `boundsOf`, both unbuilt) |
+| **Results as tables** | anchor screen ("one row per sample and feature"), zonal statistics per region, patch grid | intraspatial's values are grids, points, matrices and bundles. Either a `table` kind, or a convention (a matrix with named columns) that MDV maps to its `table` output |
+| **Repeated runs**: the same subgraph many times with a shuffle | permutation envelopes, MDV's anchor screen shuffles (999 in SIMBA) | the graph loops only through feedback edges. A repeat-and-reduce node, or the host loops and the graph runs once per draw |
+| **Host-side steps** stay host-side | the patch layout is data-dependent (`patch-grid.md`), so only `patchSupport` is a node | as it should be: the recipe names the host step, and the op starts where the data is on the device |
+
+**Cross-PCF first.** It is the statistic people ask for most, and it needs derived outputs and a
+domain but none of the rest. MDV's cross-PCF is a separate implementation (a worker in
+`MDV/src/spatial_stats/crossPcf.ts`); making it an intraspatial op is also the chance to have
+one.
 
 ## Two places a graph runs
 
@@ -270,8 +291,10 @@ tools can come before the tile.
 
 1. **Node container in core.** `GraphDoc`, `validateGraph`, `buildGraph`; the composer saves
    through it. Useful without MCP, and the shape MDV reads.
-2. **Descriptors.** The spatial statistics as ops; categories and help in core; the fields above
-   on analysis ops; the first recipes. Useful to the composer and MDV without MCP.
+2. **Descriptors and statistics.** Categories and help in core; the fields above on analysis ops;
+   the first recipes. The statistics as ops, once their prerequisites land: derived outputs and a
+   domain value for cross-PCF, then port groups, tables and repeated runs for the rest. Useful to
+   the composer and MDV without MCP.
 3. **Headless server.** `packages/mcp`: `list_ops`, `describe_op`, the graph tools, `run_graph`;
    synthetic sources and local stores. No tile. Shows whether Dawn holds up in a server, and
    with the evaluation, whether agents compose graphs from descriptors alone.
