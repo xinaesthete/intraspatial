@@ -289,7 +289,7 @@ export default function App() {
     const prev = displayCache.current;
     const next = new Map<string, { sig: string; node: Node }>();
     const nodes = raw.nodes.map((n) => {
-      const sig = JSON.stringify({ p: n.position, t: n.type, s: n.selected ?? false, d: n.data });
+      const sig = JSON.stringify({ p: n.position, t: n.type, s: n.selected ?? false, m: n.measured, d: n.data });
       const hit = prev.get(n.id);
       if (hit && hit.sig === sig) {
         next.set(n.id, hit);
@@ -326,15 +326,18 @@ export default function App() {
     });
   }, []);
 
-  // We render DERIVED display nodes; persist position/remove/select back to the logical
-  // graph. Selection MUST be applied (React Flow is controlled — dropping `select`
-  // changes desyncs RF's internal selection from the nodes prop and makes the marquee
-  // flicker). `dimensions` is still left to RF, which measures via ResizeObserver and
-  // merges by node id; combined with the identity-stable `display` above, applying
-  // `select` no longer churns node objects, so there is no recompute loop.
+  // We render DERIVED display nodes; persist position/remove/select/dimensions back to the
+  // logical graph. React Flow is controlled, so whatever it reports must come back on the
+  // nodes prop: dropping `select` desyncs its selection (the marquee flickers), and dropping
+  // `dimensions` leaves nodes without `measured`. React Flow rebuilds a node's internals from
+  // the node object whenever that object changes (every frame of a drag), so a node without
+  // `measured` loses its handle bounds each frame: it warns "drag a node that is not
+  // initialized" (#015), re-measures (the ResizeObserver loop error) and flickers. `measured`
+  // is in the display signature above so the stable-identity cache passes it through; it is
+  // not saved (graphDocument keeps id/type/position/data) and not in the run signature.
   const onDisplayNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      const apply = changes.filter((c) => c.type === "position" || c.type === "remove" || c.type === "select");
+      const apply = changes.filter((c) => c.type === "position" || c.type === "remove" || c.type === "select" || c.type === "dimensions");
       if (apply.length) setContainerNodes((ns) => applyNodeChanges(apply, ns));
     },
     [setContainerNodes],
