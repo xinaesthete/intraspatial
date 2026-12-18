@@ -8,26 +8,34 @@ vi.mock("./cellTable", async (importOriginal) => ({
   readObsColumn: vi.fn(),
 }));
 
+import { ZARRAY_KEY } from "zarrextra";
 import type { FieldValue, ParamSpec } from "../../../src/gpu/graph";
 import { openedSpatialData, openSpatialData, readCellTable, readObsColumn, syntheticCellTable } from "./cellTable";
 import { SOURCE_VALUE_NAME } from "./spatialDataSource";
 import { spatialDataTableOp as op } from "./spatialDataTableOp";
 
 // A consolidated tree as zarrextra builds it: groups are plain objects, a leaf has `get()` and its
-// array metadata under a symbol key.
-const ZARRAY = Symbol("zarray");
-const leaf = (...shape: number[]) => ({ get: async () => ({}), [ZARRAY]: { shape } });
-const categorical = () => ({ codes: leaf(3), categories: leaf(2) });
+// (zarr v3) array metadata under `ZARRAY_KEY`.
+const leaf = (shape: number[], data_type = "float64") => ({ get: async () => ({}), [ZARRAY_KEY]: { shape, data_type } });
+const categorical = () => ({ codes: leaf([3], "int8"), categories: leaf([2], "string") });
 const SDATA = {
   rootStore: {
     tree: {
       tables: {
-        no_centroids: { obs: { area: leaf(3) } },
+        no_centroids: { obs: { area: leaf([3]) } },
         cells: {
-          obsm: { spatial: leaf(3, 2) },
-          obs: { _index: leaf(3), cell_type: categorical(), region: categorical(), area: leaf(3), intensity: leaf(3) },
+          obsm: { spatial: leaf([3, 2]) },
+          // `donor` is text, ahead of `area`: it must not become the default marker.
+          obs: {
+            _index: leaf([3], "string"),
+            cell_type: categorical(),
+            region: categorical(),
+            donor: leaf([3], "string"),
+            area: leaf([3]),
+            intensity: leaf([3], "int64"),
+          },
         },
-        nuclei: { obsm: { spatial: leaf(3, 2) }, obs: { area: leaf(3) } },
+        nuclei: { obsm: { spatial: leaf([3, 2]) }, obs: { area: leaf([3]) } },
       },
     },
   },
@@ -110,6 +118,10 @@ describe("SpatialData table op", () => {
     await expect(run({ sample: "s9" })).rejects.toThrow("no sample 's9'");
   });
 
+  it("does not offer a text column as numeric", async () => {
+    await expect(run({ markerColumn: "donor" })).rejects.toThrow("no numeric column 'donor' in cells; available: area, intensity");
+  });
+
   it("gives zeros for a kind of column the table does not have", async () => {
     const [, type] = await run({ table: "nuclei" });
     expect(data(type!)).toEqual([0, 0, 0]);
@@ -130,21 +142,22 @@ describe("its controls for a wired source", () => {
 
   it("offers an open store's samples, tables and columns as choices, without waiting", () => {
     const p = byName(op.paramsFor!({ table: "cells" }, [source("http://h/a", "http://h/b")]));
-    expect(p.sample).toMatchObject({ type: "enum", options: ["s0", "s1"] });
-    expect(p.table).toMatchObject({ type: "enum", options: ["cells", "nuclei"] });
-    expect(p.typeColumn).toMatchObject({ type: "enum", options: ["cell_type", "region"] });
-    expect(p.markerColumn).toMatchObject({ type: "enum", options: ["area", "intensity"] });
+    // "" first: the first name, and the way back to it after picking one.
+    expect(p.sample).toMatchObject({ type: "enum", options: ["", "s0", "s1"], default: "" });
+    expect(p.table).toMatchObject({ type: "enum", options: ["", "cells", "nuclei"] });
+    expect(p.typeColumn).toMatchObject({ type: "enum", options: ["", "cell_type", "region"] });
+    expect(p.markerColumn).toMatchObject({ type: "enum", options: ["", "area", "intensity"] });
   });
 
   it("lists the columns of the table the node holds", () => {
     const p = byName(op.paramsFor!({ table: "nuclei" }, [source("http://h/a")]));
-    expect(p.typeColumn!.options).toEqual([]);
-    expect(p.markerColumn!.options).toEqual(["area"]);
+    expect(p.typeColumn!.options).toEqual([""]);
+    expect(p.markerColumn!.options).toEqual(["", "area"]);
   });
 
   it("keeps a held name the store lacks, so the inspector shows what the run will refuse", () => {
     const p = byName(op.paramsFor!({ markerColumn: "gone" }, [source("http://h/a")]));
-    expect(p.markerColumn!.options).toEqual(["gone", "area", "intensity"]);
+    expect(p.markerColumn!.options).toEqual(["", "gone", "area", "intensity"]);
   });
 
   it("offers only the samples while the store is still opening", () => {

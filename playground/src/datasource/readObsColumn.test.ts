@@ -50,6 +50,12 @@ describe("readObsColumnFromNode", () => {
     );
   });
 
+  it("refuses a text column rather than returning NaN in every row", async () => {
+    await expect(readObsColumnFromNode(table({ donor: leaf(["P1", "P2"], 2, "string") }), "t", "donor")).rejects.toThrow(
+      "text, not numbers",
+    );
+  });
+
   it("says so when the table has no obs group at all", async () => {
     await expect(readObsColumnFromNode({}, "cells", "x")).rejects.toThrow("available: (none)");
   });

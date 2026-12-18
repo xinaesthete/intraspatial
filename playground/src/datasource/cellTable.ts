@@ -19,6 +19,7 @@
 // placement rides along on each cloud and is applied on the GPU (splatDensity).
 
 import type { SpatialData } from "@spatialdata/core";
+import { getArrayDtype, getArrayMetadata, isTextDataType, type ZarrDataType } from "zarrextra";
 import type { Affine3 } from "../../../src/datasource";
 import { centroidsToField } from "../../../src/datasource";
 import type { Graph } from "../../../src/gpu/graph/graph";
@@ -268,10 +269,11 @@ export interface OpenTableInfo {
   readonly numeric: string[];
 }
 
-/** A tree leaf's shape, from the array metadata zarrextra keeps on it. */
-function leafShape(node: unknown): number[] | undefined {
-  const meta = isLeaf(node) ? symbolAttrs(node, (v) => Array.isArray(v.shape)) : undefined;
-  return meta?.shape as number[] | undefined;
+/** Whether a leaf holds numbers, by the dtype in its consolidated metadata. A text column
+ *  (`donor = ["P1", "P2"]`) is not one, and an unknown dtype is not trusted to be. */
+function isNumericLeaf(node: unknown): boolean {
+  const dtype = getArrayDtype(node);
+  return dtype !== undefined && !isTextDataType(dtype);
 }
 
 /**
@@ -283,8 +285,11 @@ function leafShape(node: unknown): number[] | undefined {
 export function describeOpenTables(sdata: SpatialData): OpenTableInfo[] {
   return Object.entries(storeTree(sdata).tables ?? {}).map(([name, node]) => {
     const obsm = (node as Record<string, unknown>).obsm;
-    const spatial = leafShape(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined);
-    const columns = describeColumns((node as Record<string, unknown>).obs).filter((c) => c.name !== "_index");
+    const spatial = getArrayMetadata(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined)?.shape;
+    // `describeColumns` calls any non-categorical leaf numeric; here only a numeric dtype counts.
+    const columns = describeColumns((node as Record<string, unknown>).obs).filter(
+      (c) => c.name !== "_index" && (c.kind === "categorical" || isNumericLeaf(c.node)),
+    );
     return {
       name,
       nRows: spatial?.[0] ?? 0,
@@ -388,6 +393,8 @@ const IDENTITY_AFFINE: Affine3 = {
  *  only going to be held as f32 anyway: going through `readArray1D` first builds a boxed
  *  `number[]` of 8 bytes per value and then copies it. Handles int64 (`BigInt64Array`) too. */
 async function readFloat32_1D(arr: ZarrArrayLike): Promise<Float32Array> {
+  // Text would come back as NaN in every row, with the right length and no error.
+  if (isTextDataType(arr.dtype as ZarrDataType)) throw new Error(`a ${arr.dtype} array is text, not numbers`);
   const n = arr.shape[0] ?? 0;
   const cn = arr.chunks[0] ?? (n || 1);
   const out = new Float32Array(n);

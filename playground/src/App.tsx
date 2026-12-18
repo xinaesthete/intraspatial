@@ -1,6 +1,6 @@
 import type { Connection, Edge, Node, NodeTypes } from "@xyflow/react";
 import { addEdge, Background, Controls, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import type { EdgeChange, NodeChange } from "@xyflow/react";
@@ -13,6 +13,7 @@ import { CommandPalette } from "./CommandPalette";
 import type { Example } from "./examples";
 import { EXAMPLES } from "./examples";
 import { registerExtraOps } from "./extraOps";
+import { opensSettled, subscribeOpens } from "./datasource/spatialDataStore";
 import { FieldTooltip } from "./FieldTooltip";
 import { GroupNode } from "./GroupNode";
 import type { GroupData, IOType } from "./grouping";
@@ -555,13 +556,13 @@ export default function App() {
     return containerNodes.filter((n) => scopeOf(n) === selected.id).length;
   }, [selected, selectedInstance, containerNodes, defs]);
 
-  const setParamOf = useCallback(
-    (nodeId: string, key: string, v: unknown) => {
+  const updateParamOf = useCallback(
+    (nodeId: string, key: string, update: (current: unknown) => unknown) => {
       setContainerNodes((ns) =>
         ns.map((n) => {
           if (n.id !== nodeId) return n;
           const d = n.data as unknown as NodeData;
-          return { ...n, data: { ...d, params: { ...d.params, [key]: v } } as unknown as Record<string, unknown> };
+          return { ...n, data: { ...d, params: { ...d.params, [key]: update(d.params[key]) } } as unknown as Record<string, unknown> };
         }),
       );
       if (!liveRef.current) setStale(true); // keep the last preview visible, mark it stale
@@ -570,17 +571,19 @@ export default function App() {
   );
   const setParam = useCallback(
     (key: string, v: unknown) => {
-      if (selectedId) setParamOf(selectedId, key, v);
+      if (selectedId) updateParamOf(selectedId, key, () => v);
     },
-    [selectedId, setParamOf],
+    [selectedId, updateParamOf],
   );
-  const nodeParams = useMemo<NodeParamsApi>(() => ({ setParam: setParamOf }), [setParamOf]);
+  const nodeParams = useMemo<NodeParamsApi>(() => ({ updateParam: updateParamOf }), [updateParamOf]);
 
   // Controls whose choices depend on what is wired in (`OpType.paramsFor`). Pulling the selected
   // node's inputs is async (the executor), keyed on its direct upstream nodes so dragging does not
   // re-pull; `paramsFor` itself is synchronous and runs every render, so a store that finishes
   // opening after the pull shows its choices on the next render. A failed pull leaves the declared
-  // controls in place and says why.
+  // controls in place and says why. A store that opens after the pull re-renders this through
+  // `subscribeOpens`, so its choices appear without waiting for some other edit.
+  useSyncExternalStore(subscribeOpens, opensSettled);
   const selectedParams = selected && selectedSpec ? (selected.data as unknown as NodeData).params : undefined;
   const upstreamKey =
     selected && selectedSpec?.paramsFor
@@ -596,7 +599,18 @@ export default function App() {
       return Promise.all(
         selectedSpec.inputs.map((input) => {
           const e = containerEdges.find((x) => x.target === selected.id && x.targetHandle === input.name);
-          return e ? runNode(nodes, edges, e.source, e.sourceHandle ?? undefined, memo.current, defs) : undefined;
+          if (!e) return undefined;
+          // Only what feeds this input: building the whole canvas would fail on any unrelated
+          // node with an unwired input, and the dropdowns do not depend on it.
+          const feeding = ancestorsOf(edges, e.source);
+          return runNode(
+            nodes.filter((n) => feeding.has(n.id)),
+            edges.filter((x) => feeding.has(x.target)),
+            e.source,
+            e.sourceHandle ?? undefined,
+            memo.current,
+            defs,
+          );
         }),
       );
     },
@@ -605,7 +619,10 @@ export default function App() {
     selected?.id,
   );
   const refined =
-    selectedSpec?.paramsFor && selectedParams && upstreamValues.value ? selectedSpec.paramsFor(selectedParams, upstreamValues.value) : [];
+    // Not after a failed pull: `useAsync` keeps the last good value, which may be another source's.
+    selectedSpec?.paramsFor && selectedParams && upstreamValues.value && !upstreamValues.error
+      ? selectedSpec.paramsFor(selectedParams, upstreamValues.value)
+      : [];
   const shownParams = selectedSpec
     ? [...selectedSpec.params, ...selectedSpec.textParams].map((p) => refined.find((o) => o.name === p.name) ?? p)
     : [];
@@ -1157,7 +1174,7 @@ function ParamControl({
         <select value={String(v)} onChange={(e) => onChange(e.target.value)}>
           {(spec.options ?? []).map((o) => (
             <option key={o} value={o}>
-              {o}
+              {o === "" ? "(first)" : o}
             </option>
           ))}
         </select>
@@ -1187,4 +1204,19 @@ function ParamControl({
       </span>
     </label>
   );
+}
+
+/** `id` and every node upstream of it, following edges backwards. */
+function ancestorsOf(edges: Edge[], id: string): Set<string> {
+  const seen = new Set([id]);
+  for (const stack = [id]; stack.length > 0;) {
+    const at = stack.pop()!;
+    for (const e of edges) {
+      if (e.target === at && !seen.has(e.source)) {
+        seen.add(e.source);
+        stack.push(e.source);
+      }
+    }
+  }
+  return seen;
 }

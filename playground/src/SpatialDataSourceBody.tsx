@@ -1,8 +1,9 @@
 // The SpatialData source's controls, on the node itself: one row per store, plus a URL box and
 // Open folder / Open .zip to add one. Each row says whether its store opened, so a bad URL or a
 // `local:` key from before a reload shows up here, on the node that holds it.
-import { useContext, useEffect, useState } from "react";
-import { describeOpenTables, openSpatialData } from "./datasource/cellTable";
+import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { describeOpenTables, openedSpatialData, openSpatialData } from "./datasource/cellTable";
+import { opensSettled, subscribeOpens } from "./datasource/spatialDataStore";
 import { type SampleRef, sampleFor, samplesOf, type StoreRef, storeKey } from "./datasource/spatialDataSource";
 import { LocalStorePicker } from "./LocalStorePicker";
 import { NodeParamsContext } from "./NodeParams";
@@ -12,31 +13,39 @@ const DEFAULT_STORE = "http://localhost:5055/project/289/spatial/leap034_layers.
 
 type Status = { state: "opening" } | { state: "ready"; tables: number } | { state: "error"; message: string };
 
-/** Open each store and count its tables with centroids. `openSpatialData` caches per key, so the
- *  element nodes' reads, and their inspector choices, reuse these opens. */
-function useStoreStatus(samples: readonly SampleRef[]): Map<string, Status> {
-  const [status, setStatus] = useState(() => new Map<string, Status>());
-  const keys = samples.map((s) => storeKey(s.store));
-  const keyList = keys.join("\n");
+/**
+ * Open each store and say how it went. `openSpatialData` caches per key, so the element nodes'
+ * reads, and their inspector choices, reuse these opens.
+ *
+ * An open store is read from the shared cache on every render rather than remembered here, so a
+ * store that failed and was later opened by a table run shows as open. Only the failures are kept
+ * locally, since the cache forgets those so that they can be retried.
+ */
+function useStoreStatus(samples: readonly SampleRef[]): (key: string) => Status {
+  useSyncExternalStore(subscribeOpens, opensSettled);
+  const [failed, setFailed] = useState(() => new Map<string, string>());
+  const keyList = samples.map((s) => storeKey(s.store)).join("\n");
   useEffect(() => {
     let live = true;
-    const set = (key: string, s: Status) => live && setStatus((m) => new Map(m).set(key, s));
     for (const key of keyList ? keyList.split("\n") : []) {
-      set(key, { state: "opening" });
-      openSpatialData(key).then(
-        (sdata) => set(key, { state: "ready", tables: describeOpenTables(sdata).filter((t) => t.hasCentroids).length }),
-        (err: unknown) => set(key, { state: "error", message: err instanceof Error ? err.message : String(err) }),
-      );
+      openSpatialData(key).catch((err: unknown) => {
+        if (live) setFailed((m) => new Map(m).set(key, err instanceof Error ? err.message : String(err)));
+      });
     }
     return () => {
       live = false;
     };
   }, [keyList]);
-  return status;
+  return (key) => {
+    const sdata = openedSpatialData(key);
+    if (sdata) return { state: "ready", tables: describeOpenTables(sdata).filter((t) => t.hasCentroids).length };
+    const message = failed.get(key);
+    return message === undefined ? { state: "opening" } : { state: "error", message };
+  };
 }
 
-function statusText(s: Status | undefined): string {
-  if (!s || s.state === "opening") return "opening…";
+function statusText(s: Status): string {
+  if (s.state === "opening") return "opening…";
   if (s.state === "error") return s.message;
   return `${s.tables} table${s.tables === 1 ? "" : "s"} with centroids`;
 }
@@ -47,8 +56,10 @@ export function SpatialDataSourceBody({ id, params }: { id: string; params: Reco
   const status = useStoreStatus(samples);
   const [url, setUrl] = useState(DEFAULT_STORE);
 
-  const setSamples = (next: SampleRef[]) => api?.setParam(id, "samples", next);
-  const add = (store: StoreRef) => setSamples([...samples, sampleFor(store, samples)]);
+  // From the CURRENT samples, not this render's: a local pick can land after other edits.
+  const updateSamples = (update: (current: SampleRef[]) => SampleRef[]) =>
+    api?.updateParam(id, "samples", (current) => update(samplesOf({ samples: current })));
+  const add = (store: StoreRef) => updateSamples((current) => [...current, sampleFor(store, current)]);
   const addUrl = () => {
     const u = url.trim();
     if (u) add({ kind: "url", url: u });
@@ -57,14 +68,18 @@ export function SpatialDataSourceBody({ id, params }: { id: string; params: Reco
   return (
     // nodrag/nowheel: typing and clicking here must not drag or zoom the canvas.
     <div className="sd-source nodrag nowheel">
-      {samples.map((s, i) => {
-        const st = status.get(storeKey(s.store));
+      {samples.map((s) => {
+        const st = status(storeKey(s.store));
         return (
           <div key={s.id} className="sd-sample">
-            <span className="sd-sample-id" title={storeKey(s.store)}>
+            <span className="sd-sample-id" title={`${s.id}\n${storeKey(s.store)}`}>
               {s.id}
             </span>
-            <button className="sd-remove" title="Remove this store" onClick={() => setSamples(samples.filter((_, j) => j !== i))}>
+            <button
+              className="sd-remove"
+              title="Remove this store"
+              onClick={() => updateSamples((current) => current.filter((c) => c.id !== s.id))}
+            >
               ×
             </button>
             <span className={`sd-sample-status ${st?.state === "error" ? "error" : "muted"}`}>{statusText(st)}</span>

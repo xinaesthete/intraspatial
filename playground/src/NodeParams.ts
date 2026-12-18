@@ -3,7 +3,10 @@
 import { createContext } from "react";
 
 export interface NodeParamsApi {
-  setParam(nodeId: string, key: string, value: unknown): void;
+  /** Set `key` from its current value. A function, not a value, so an edit that lands late (a
+   *  local store that took a while to open) builds on the latest params, not the ones it started
+   *  from. */
+  updateParam(nodeId: string, key: string, update: (current: unknown) => unknown): void;
 }
 
 export const NodeParamsContext = createContext<NodeParamsApi | null>(null);

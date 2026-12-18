@@ -89,11 +89,12 @@ async function readTable(source: FieldValue | undefined, params: Params): Promis
   ];
 }
 
-/** An enum of the names that exist. A held name the store lacks stays in the list, so the
- *  inspector shows what the node holds and the run error says why it fails. */
+/** An enum of the names that exist, after `""` (the first, which is also how a column kind the
+ *  table lacks reads as zeros). A held name the store lacks stays in the list, so the inspector
+ *  shows what the node holds and the run error says why it fails. */
 function choice(name: string, help: string, names: readonly string[], current: unknown): ParamSpec {
   const held = typeof current === "string" && current !== "" && !names.includes(current) ? [current] : [];
-  return { name, type: "enum", options: [...held, ...names], default: names[0] ?? "", describe: help };
+  return { name, type: "enum", options: ["", ...held, ...names], default: "", describe: help };
 }
 
 /** The held name if it exists, else the first: what `execute` would read. */
