@@ -13,6 +13,7 @@ import { CommandPalette } from "./CommandPalette";
 import type { Example } from "./examples";
 import { EXAMPLES } from "./examples";
 import { registerExtraOps } from "./extraOps";
+import { StorePanel } from "./StorePanel";
 import { FieldTooltip } from "./FieldTooltip";
 import { GroupNode } from "./GroupNode";
 import type { GroupData, IOType } from "./grouping";
@@ -715,6 +716,7 @@ export default function App() {
               {ex.label}
             </button>
           ))}
+          <StorePanel />
           <input
             className="palette-filter"
             placeholder="Filter nodes…  (press / to insert)"

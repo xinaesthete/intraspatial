@@ -757,3 +757,24 @@ body {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* SpatialData store panel (composer sidebar). Loading a store is async and the composer is
+   otherwise synchronous, so the status line is the only thing that tells you a read is in
+   flight — it is load-bearing, not decoration. */
+.store-panel {
+  margin: 0.75rem 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid #2a2a2a;
+}
+.store-panel select {
+  max-width: 11rem;
+}
+.store-msg {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.store-msg.error {
+  color: #ff9bb5;
+}

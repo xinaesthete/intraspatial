@@ -697,6 +697,39 @@ export async function readCellTable(
  * linked highlight lights nothing, and the matrix is two solid colours. A CSR or co-located pattern
  * shows the machinery working AND has an answer to check it against.
  */
+/** One `obs` column, in TABLE ROW ORDER, as numbers.
+ *
+ *  `readCellTable` reads exactly one column — the one it groups on — and then throws the row order
+ *  away by splitting into per-type clouds. A filter graph wants the opposite: several columns, all
+ *  still aligned to `rowOrder`, because a mask is a property of the rows and every column has to
+ *  index the same way as the cloud it will be applied to.
+ *
+ *  A categorical is returned as its integer CODES plus the category names, so the UI can offer
+ *  "T cell" while the mask compares against 3. A numeric column comes back as-is. Either way the
+ *  result is one value per row, which is what `points{n}` with n lanes means downstream. */
+export async function readObsColumn(
+  sdata: SpatialData,
+  tableName: string,
+  column: string,
+): Promise<{ values: Float32Array; categories?: string[] }> {
+  const tableNode = storeTree(sdata).tables?.[tableName];
+  if (!tableNode) throw new Error(`readObsColumn: no table '${tableName}'`);
+  const obsNode = (tableNode as Record<string, unknown>).obs;
+  const colNode = obsNode && typeof obsNode === "object" ? (obsNode as Record<string, unknown>)[column] : undefined;
+  if (!colNode) {
+    const have = describeColumns(obsNode)
+      .map((c) => c.name)
+      .join(", ");
+    throw new Error(`readObsColumn: no obs column '${column}' in '${tableName}'; available: ${have || "(none)"}`);
+  }
+  if (isCategorical(colNode)) {
+    const codes = await readArray1D(await leafAt(colNode, ["codes"]).get());
+    const categories = await readStrings1D(await leafAt(colNode, ["categories"]).get());
+    return { values: Float32Array.from(codes), categories };
+  }
+  return { values: Float32Array.from(await readArray1D(await leafAt(obsNode, [column]).get())) };
+}
+
 export function syntheticCellTable(opts: { pattern?: string; n?: number; seed?: number; types?: number; system?: string } = {}): CellTable {
   const system = opts.system ?? "fixture";
   const placement: ResolvedPlacement = { system, worldFromArray: IDENTITY_AFFINE };
