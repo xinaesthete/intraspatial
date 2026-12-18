@@ -233,3 +233,32 @@ describe("anchorScreen", () => {
     expect(() => anchorScreen({ anchor: [1, 2, 3], features: new Map([["x", [1, 2]]]) })).toThrow(/2 values for 3/);
   });
 });
+
+describe("anchorScreen against scipy", () => {
+  // `scripts/anchor-screen-scipy-fixture.py`: scipy's `spearmanr` on the finite pairs, and the
+  // exact p over all 8! shuffles of the finite anchor values (the missing anchor stays put), with
+  // SIMBA's `|ρ_null| ≥ |ρ_obs| − 1e-12`. Features cover ties, a gap of their own, a strong
+  // negative and a weak one.
+  const N = Number.NaN;
+  const anchor = [0.3, 1.2, N, 0.7, 2.5, 1.2, 0.1, 3.3, 1.9];
+  const features = new Map<string, number[]>([
+    ["ties", [1, 2, 2, 3, 5, 2, 1, 4, 4]],
+    ["gap", [0.5, N, 0.9, 0.4, 2.0, 1.1, 0.2, N, 1.5]],
+    ["neg", [9.0, 7.5, 1.0, 6.0, 2.0, 5.5, 8.0, 0.5, 3.0]],
+    ["weak", [0.2, 0.9, 0.4, 0.1, 0.6, 0.3, 0.8, 0.5, 0.7]],
+  ]);
+  const scipyRho = [0.8781140799175227, 0.942857142857143, -0.934148484292342, 0.10778636357219329];
+  const exactP = [0.007142857142857143, 0.010714285714285714, 0.0016865079365079366, 0.808234126984127];
+
+  it("ρ equals scipy's spearmanr; p is within Monte Carlo error of the exact permutation p", () => {
+    const permutations = 9999;
+    const r = anchorScreen({ anchor, features }, { permutations, seed: 7 });
+    expect(r.feature).toEqual([...features.keys()]);
+    scipyRho.forEach((rho, j) => expect(r.rho[j]).toBeCloseTo(rho, 13));
+    exactP.forEach((p, j) => {
+      // SIMBA's estimator counts the observed arrangement once: (1 + k) / (N + 1).
+      const se = Math.sqrt((p * (1 - p)) / permutations);
+      expect(Math.abs(r.p[j]! - p)).toBeLessThanOrEqual(4 * se + 1 / (permutations + 1));
+    });
+  });
+});

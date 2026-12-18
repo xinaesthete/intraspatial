@@ -8,6 +8,8 @@
 //   - along an axis, a component no wider than a patch gets one patch ending at its far edge;
 //     a wider one gets starts every `stride` from its near edge plus, when the stride does not
 //     land on it, one trailing start ending exactly at its far edge (flagged `edge`);
+//   - an optional lattice phase moves each wide component's interior starts back (`axisStarts`);
+//     phase 0 is SIMBA's grid;
 //   - starts are clamped into the image; a patch is never partial unless the image itself is
 //     smaller than a patch (then `end = min(start + size, extent)`);
 //   - patches two components share are kept once; ids are the index in the (y0, x0) order of
@@ -188,12 +190,17 @@ export function componentBoxes(runs: MaskRuns): PixelBox[] {
 }
 
 /** SIMBA's `_axis_starts`: patch starts along one axis for a component spanning `[lo, hi)`,
- *  each with whether it was added only to cover the trailing edge. */
-export function axisStarts(lo: number, hi: number, extent: number, size: number, stride: number): [number, boolean][] {
+ *  each with whether it was added only to cover the trailing edge.
+ *
+ *  `phase` (whole pixels in `[0, stride)`, default 0) moves a wide component's lattice back by
+ *  that much: the first start is `lo − phase`, clamped into the image like every start, and the
+ *  rest follow every `stride`. Phase 0 is SIMBA's own grid. The trailing start stays flush with
+ *  the far edge, and a narrow component's single patch does not move. */
+export function axisStarts(lo: number, hi: number, extent: number, size: number, stride: number, phase = 0): [number, boolean][] {
   if (extent <= 0) return [];
   const maxStart = Math.max(extent - size, 0);
   if (hi - lo <= size) return [[Math.min(Math.max(hi - size, 0), maxStart), size > extent]];
-  const first = Math.min(Math.max(lo, 0), maxStart);
+  const first = Math.min(Math.max(lo - phase, 0), maxStart);
   const last = Math.min(Math.max(hi - size, 0), maxStart);
   if (last < first) return [[last, false]];
   const starts: [number, boolean][] = [];
@@ -210,15 +217,32 @@ export interface PatchRect extends PixelBox {
   readonly edge: boolean;
 }
 
-/** Every candidate patch over the footprint's components, deduplicated, in (y0, x0) order. */
-export function patchCandidates(boxes: readonly PixelBox[], width: number, height: number, size: number, stride: number): PatchRect[] {
+/** A lattice phase in whole pixels per axis, each in `[0, stride)`. */
+export interface PatchPhase {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Every candidate patch over the footprint's components, deduplicated, in (y0, x0) order.
+ *  `phase` moves every wide component's lattice back by that many pixels per axis (`axisStarts`). */
+export function patchCandidates(
+  boxes: readonly PixelBox[],
+  width: number,
+  height: number,
+  size: number,
+  stride: number,
+  phase: PatchPhase = { x: 0, y: 0 },
+): PatchRect[] {
   if (!(Number.isInteger(size) && size > 0)) throw new Error(`patchGrid: size must be a positive integer of pixels (got ${size})`);
   if (!(Number.isInteger(stride) && stride > 0)) throw new Error(`patchGrid: stride must be a positive integer of pixels (got ${stride})`);
+  for (const v of [phase.x, phase.y])
+    if (!(Number.isInteger(v) && v >= 0 && v < stride))
+      throw new Error(`patchGrid: phase must be whole pixels in [0, stride = ${stride}) (got ${v})`);
   // end = min(start + size, extent) is fixed by the start, so the start pair is the key.
   const edgeAt = new Map<number, boolean>();
   for (const b of boxes) {
-    const ys = axisStarts(b.y0, b.y1, height, size, stride);
-    const xs = axisStarts(b.x0, b.x1, width, size, stride);
+    const ys = axisStarts(b.y0, b.y1, height, size, stride, phase.y);
+    const xs = axisStarts(b.x0, b.x1, width, size, stride, phase.x);
     for (const [sy, ey] of ys) {
       for (const [sx, ex] of xs) {
         const key = sy * width + sx;
@@ -346,6 +370,10 @@ export interface PatchGridOptions {
   /** µm per pixel, for `units: "um"`. */
   readonly pixelSize?: number;
   readonly rules?: readonly SupportRule[];
+  /** Lattice phase in `units`, `[x, y]` or one value for both, each in `[0, stride)`; default 0,
+   *  SIMBA's grid. Each wide component's lattice moves back by it (`axisStarts`). Rounded to the
+   *  nearest pixel and kept below the stride in pixels (`PatchGrid.phasePx`). */
+  readonly phase?: number | readonly [number, number];
 }
 
 /** A candidate patch with its support values (one per rule, in rule order) and verdict. */
@@ -359,6 +387,7 @@ export interface PatchGrid {
   readonly height: number;
   readonly sizePx: number;
   readonly stridePx: number;
+  readonly phasePx: PatchPhase;
   /** Rule names, the order of every patch's `support`. */
   readonly rules: readonly string[];
   /** Every candidate, kept or not (SIMBA's `keep_invalid` table). */
@@ -380,19 +409,35 @@ export function toPixels(length: number, units: "px" | "um" = "px", pixelSize?: 
   return r;
 }
 
+/** A phase in `units` as whole pixels in `[0, stridePx)`. It is checked against `stride` in the same
+ *  units, then rounded to the nearest pixel, like `toPixels`; so exact pixel offsets are kept, a
+ *  sub-pixel phase can round to 0, and one that would round up to the stride is the last pixel
+ *  before it. */
+function phaseToPixels(phase: number, stride: number, stridePx: number, units: "px" | "um" = "px", pixelSize?: number): number {
+  if (!(Number.isFinite(phase) && phase >= 0 && phase < stride))
+    throw new Error(`patchGrid: phase must be in [0, stride) = [0, ${stride}) ${units} (got ${phase})`);
+  const px = units === "um" ? phase / pixelSize! : phase;
+  return Math.min(Math.round(px), stridePx - 1);
+}
+
 /** Lay the grid over `footprint`, measure every rule on every candidate, keep the supported. */
 export function patchGrid(opts: PatchGridOptions): PatchGrid {
   const { footprint } = opts;
   const { width, height } = footprint;
   const sizePx = toPixels(opts.size, opts.units, opts.pixelSize);
   const stridePx = toPixels(opts.stride, opts.units, opts.pixelSize);
+  const [phX, phY] = typeof opts.phase === "number" ? [opts.phase, opts.phase] : (opts.phase ?? [0, 0]);
+  const phasePx = {
+    x: phaseToPixels(phX, opts.stride, stridePx, opts.units, opts.pixelSize),
+    y: phaseToPixels(phY, opts.stride, stridePx, opts.units, opts.pixelSize),
+  };
   const rules = opts.rules ?? [];
   for (const r of rules) {
     const src = r.kind === "fraction" ? r.mask : r.points;
     if (src.width !== width || src.height !== height)
       throw new Error(`patchGrid: rule '${r.name}' is ${src.width}x${src.height}, footprint ${width}x${height}`);
   }
-  const rects = patchCandidates(componentBoxes(footprint), width, height, sizePx, stridePx);
+  const rects = patchCandidates(componentBoxes(footprint), width, height, sizePx, stridePx, phasePx);
   const values = rules.map((r) => {
     if (r.kind === "count") return pointCountsInRects(r.points, rects);
     const counts = maskCountsInRects(r.mask, rects);
@@ -408,6 +453,7 @@ export function patchGrid(opts: PatchGridOptions): PatchGrid {
     height,
     sizePx,
     stridePx,
+    phasePx,
     rules: rules.map((r) => r.name),
     candidates,
     patches: candidates.filter((p) => p.kept),
