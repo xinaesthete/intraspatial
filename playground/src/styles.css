@@ -758,23 +758,51 @@ body {
   color: var(--muted);
 }
 
-/* SpatialData store panel (composer sidebar). Loading a store is async and the composer is
-   otherwise synchronous, so the status line is the only thing that tells you a read is in
-   flight — it is load-bearing, not decoration. */
-.store-panel {
-  margin: 0.75rem 0;
-  padding-top: 0.5rem;
-  border-top: 1px solid #2a2a2a;
+/* SpatialData source node body: store rows edited on the canvas. Each row's status line is the only
+   place a store that will not open (a bad URL, a `local:` key from before a reload) shows up. */
+.sd-source {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 220px;
 }
-.store-panel select {
-  max-width: 11rem;
+.sd-sample {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: 4px;
 }
-.store-msg {
-  margin: 0.35rem 0 0;
-  font-size: 0.78rem;
-  line-height: 1.35;
+.sd-sample-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-sample-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.3;
   word-break: break-word;
 }
-.store-msg.error {
+.sd-sample-status.error {
   color: #ff9bb5;
+}
+.sd-remove {
+  padding: 0 5px;
+  line-height: 1.2;
+}
+.sd-add {
+  display: flex;
+  gap: 4px;
+}
+.sd-add input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+.param-note {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  word-break: break-word;
 }

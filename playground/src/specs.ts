@@ -1,7 +1,7 @@
 // Unified node metadata for both source generators and registry ops, so the
 // palette, the custom node, and the inspector treat them the same way.
 
-import type { OpHelp, ParamSpec } from "../../src/gpu/graph";
+import type { OpHelp, OpType, ParamSpec } from "../../src/gpu/graph";
 import { getOp, listOps, OTHER_CATEGORY } from "../../src/gpu/graph";
 import { OP_CATEGORY, OP_HELP } from "./opMeta";
 import { getSource, isSource, SOURCES } from "./sources";
@@ -26,6 +26,8 @@ export interface NodeSpec {
   inputs: PortMeta[];
   outputs: PortMeta[];
   params: ParamSpec[];
+  /** The op's `paramsFor`: params refined by what is wired in (a store's table names). */
+  paramsFor?: OpType["paramsFor"];
 }
 
 const categoryOf = (name: string, own?: string): string => own ?? OP_CATEGORY[name] ?? OTHER_CATEGORY;
@@ -57,6 +59,7 @@ export function getSpec(name: string): NodeSpec {
     inputs: op.inputs.map((p) => ({ name: p.name, kind: String(p.kind), bundle: p.bundle })),
     outputs: op.outputs.map((p) => ({ name: p.name, kind: String(p.kind), bundle: p.bundle })),
     params: op.params,
+    paramsFor: op.paramsFor,
   };
 }
 

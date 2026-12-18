@@ -1,6 +1,6 @@
 import type { Connection, Edge, Node, NodeTypes } from "@xyflow/react";
 import { addEdge, Background, Controls, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import type { EdgeChange, NodeChange } from "@xyflow/react";
@@ -13,8 +13,6 @@ import { CommandPalette } from "./CommandPalette";
 import type { Example } from "./examples";
 import { EXAMPLES } from "./examples";
 import { registerExtraOps } from "./extraOps";
-import { subscribeRegistry, registryVersion } from "./datasource/tableRegistry";
-import { StorePanel } from "./StorePanel";
 import { FieldTooltip } from "./FieldTooltip";
 import { GroupNode } from "./GroupNode";
 import type { GroupData, IOType } from "./grouping";
@@ -33,7 +31,9 @@ import {
 import { HelpTooltip } from "./HelpTooltip";
 import { InstanceNode } from "./InstanceNode";
 import { InterfaceNode } from "./InterfaceNode";
+import { useAsync } from "./hooks/useAsync";
 import { MathTex } from "./Math";
+import { type NodeParamsApi, NodeParamsContext } from "./NodeParams";
 import { OpNode } from "./OpNode";
 import { type BundleInfo, PortHoverContext } from "./PortHover";
 import { Preview } from "./Preview";
@@ -98,9 +98,6 @@ const initialEdges: Edge[] = [
 ];
 
 export default function App() {
-  // The inspector reads a source's params from `getSpec` on each render, and a SpatialData source's
-  // column options come from the registry — so a finished load has to re-render this component too.
-  useSyncExternalStore(subscribeRegistry, registryVersion);
   const [nodes, setNodes] = useNodesState(initialNodes);
   const [edges, setEdges] = useEdgesState(initialEdges);
   const [selectedId, setSelectedId] = useState<string | null>("n2");
@@ -558,19 +555,54 @@ export default function App() {
     return containerNodes.filter((n) => scopeOf(n) === selected.id).length;
   }, [selected, selectedInstance, containerNodes, defs]);
 
-  const setParam = useCallback(
-    (key: string, v: unknown) => {
-      if (!selectedId) return;
+  const setParamOf = useCallback(
+    (nodeId: string, key: string, v: unknown) => {
       setContainerNodes((ns) =>
         ns.map((n) => {
-          if (n.id !== selectedId) return n;
+          if (n.id !== nodeId) return n;
           const d = n.data as unknown as NodeData;
           return { ...n, data: { ...d, params: { ...d.params, [key]: v } } as unknown as Record<string, unknown> };
         }),
       );
       if (!liveRef.current) setStale(true); // keep the last preview visible, mark it stale
     },
-    [selectedId, setContainerNodes],
+    [setContainerNodes],
+  );
+  const setParam = useCallback(
+    (key: string, v: unknown) => {
+      if (selectedId) setParamOf(selectedId, key, v);
+    },
+    [selectedId, setParamOf],
+  );
+  const nodeParams = useMemo<NodeParamsApi>(() => ({ setParam: setParamOf }), [setParamOf]);
+
+  // Params whose choices depend on what is wired in (`OpType.paramsFor`): pull the selected node's
+  // inputs and let the op refine its params. Keyed on the node's params and its direct upstream
+  // nodes, so dragging nodes around does not re-run it. A pull or refine that fails leaves the
+  // declared params in place and says why.
+  const selectedParams = selected && selectedSpec ? (selected.data as unknown as NodeData).params : undefined;
+  const upstreamKey =
+    selected && selectedSpec?.paramsFor
+      ? JSON.stringify(
+          containerEdges
+            .filter((e) => e.target === selected.id)
+            .map((e) => [e.targetHandle, e.source, e.sourceHandle, containerNodes.find((n) => n.id === e.source)?.data]),
+        )
+      : "";
+  const refinedParams = useAsync(
+    async () => {
+      if (!selected || !selectedSpec?.paramsFor || !selectedParams) return undefined;
+      const upstream = await Promise.all(
+        selectedSpec.inputs.map((input) => {
+          const e = containerEdges.find((x) => x.target === selected.id && x.targetHandle === input.name);
+          return e ? runNode(nodes, edges, e.source, e.sourceHandle ?? undefined, memo.current, defs) : undefined;
+        }),
+      );
+      return selectedSpec.paramsFor(selectedParams, upstream);
+    },
+    // Keyed on content, not identity (see above).
+    [selectedSpec?.name, selected?.id, JSON.stringify(selectedParams), upstreamKey],
+    selected?.id,
   );
 
   const runRef = useRef<() => void>(() => {});
@@ -710,381 +742,387 @@ export default function App() {
 
   return (
     <PortHoverContext.Provider value={portHover}>
-      <div className="app">
-        <aside className="palette">
-          <h1>GPU graph composer</h1>
-          <p className="muted">Wire ops, select a node, pull its output. Edges only connect matching port types.</p>
-          <h2>Examples</h2>
-          {EXAMPLES.map((ex) => (
-            <button key={ex.label} className="palette-btn" title="Load this graph" onClick={() => loadExample(ex)}>
-              {ex.label}
-            </button>
-          ))}
-          <StorePanel />
-          <input
-            className="palette-filter"
-            placeholder="Filter nodes…  (press / to insert)"
-            value={paletteFilter}
-            onChange={(e) => setPaletteFilter(e.target.value)}
-          />
-          {groupByCategory(allSpecs, paletteFilter).map((group) => {
-            // While filtering, force every matching group open.
-            const isCollapsed = collapsed.has(group.category) && !paletteFilter.trim();
-            return (
-              <div key={group.category} className="palette-group">
-                <button className="palette-group-head" onClick={() => toggleCategory(group.category)}>
-                  <span className="fold">{isCollapsed ? "▸" : "▾"}</span>
-                  <span className="palette-group-name">{group.category}</span>
-                  <span className="palette-group-count">{group.specs.length}</span>
-                </button>
-                {!isCollapsed &&
-                  group.specs.map((s) => (
-                    <button
-                      key={s.name}
-                      className={`palette-btn${s.isSource ? " source" : ""}`}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData("application/op-name", s.name);
-                        e.dataTransfer.effectAllowed = "move";
-                        hideHelp();
-                      }}
-                      onClick={() => addNode(s.name)}
-                      onMouseEnter={(e) => showHelp(s, e.currentTarget)}
-                      onMouseLeave={hideHelp}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-              </div>
-            );
-          })}
-          {Object.keys(defs).length > 0 && (
-            <>
-              <h2>Subgraphs</h2>
-              {Object.values(defs).map((d) => (
-                <button
-                  key={d.name}
-                  className="palette-btn subgraph"
-                  title={d.name === activeDefName ? "Can't place a subgraph inside itself" : `Place an instance of "${d.label}"`}
-                  disabled={d.name === activeDefName}
-                  onClick={() => instantiateDef(d.name)}
-                >
-                  ⬡ {d.label}
-                </button>
-              ))}
-            </>
-          )}
-        </aside>
-
-        <main
-          className="canvas"
-          onMouseMove={(e) => {
-            paneScreenPos.current = { x: e.clientX, y: e.clientY };
-          }}
-        >
-          <div className="canvas-toolbar">
-            <div className="breadcrumb">
-              {path.map((seg, i) => {
-                const label = segLabel(seg);
-                return (
-                  <span key={seg} className="bc-item">
-                    {i > 0 && <span className="bc-sep">›</span>}
-                    <button
-                      className={`bc-seg ${isDefScope(seg) ? "def" : ""}`}
-                      disabled={i === path.length - 1}
-                      onClick={() => navigateTo(i)}
-                    >
-                      {label}
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-            {groupableIds.length >= 2 && (
+      <NodeParamsContext.Provider value={nodeParams}>
+        <div className="app">
+          <aside className="palette">
+            <h1>GPU graph composer</h1>
+            <p className="muted">Wire ops, select a node, pull its output. Edges only connect matching port types.</p>
+            <h2>Examples</h2>
+            {EXAMPLES.map((ex) => (
+              <button key={ex.label} className="palette-btn" title="Load this graph" onClick={() => loadExample(ex)}>
+                {ex.label}
+              </button>
+            ))}
+            <input
+              className="palette-filter"
+              placeholder="Filter nodes…  (press / to insert)"
+              value={paletteFilter}
+              onChange={(e) => setPaletteFilter(e.target.value)}
+            />
+            {groupByCategory(allSpecs, paletteFilter).map((group) => {
+              // While filtering, force every matching group open.
+              const isCollapsed = collapsed.has(group.category) && !paletteFilter.trim();
+              return (
+                <div key={group.category} className="palette-group">
+                  <button className="palette-group-head" onClick={() => toggleCategory(group.category)}>
+                    <span className="fold">{isCollapsed ? "▸" : "▾"}</span>
+                    <span className="palette-group-name">{group.category}</span>
+                    <span className="palette-group-count">{group.specs.length}</span>
+                  </button>
+                  {!isCollapsed &&
+                    group.specs.map((s) => (
+                      <button
+                        key={s.name}
+                        className={`palette-btn${s.isSource ? " source" : ""}`}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("application/op-name", s.name);
+                          e.dataTransfer.effectAllowed = "move";
+                          hideHelp();
+                        }}
+                        onClick={() => addNode(s.name)}
+                        onMouseEnter={(e) => showHelp(s, e.currentTarget)}
+                        onMouseLeave={hideHelp}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                </div>
+              );
+            })}
+            {Object.keys(defs).length > 0 && (
               <>
-                <button className="tb-primary" onClick={groupSelection}>
-                  ▦ Group {groupableIds.length} nodes
-                </button>
-                <button className="tb-primary" onClick={promoteToReusable} title="Group these nodes and save as a reusable named subgraph">
-                  ⬡ Save as subgraph
-                </button>
+                <h2>Subgraphs</h2>
+                {Object.values(defs).map((d) => (
+                  <button
+                    key={d.name}
+                    className="palette-btn subgraph"
+                    title={d.name === activeDefName ? "Can't place a subgraph inside itself" : `Place an instance of "${d.label}"`}
+                    disabled={d.name === activeDefName}
+                    onClick={() => instantiateDef(d.name)}
+                  >
+                    ⬡ {d.label}
+                  </button>
+                ))}
               </>
             )}
-            {scope !== ROOT_SCOPE && (
-              <span className="tb-group">
-                <button onClick={() => addIONode("input")} title="Add an input to this subgraph">
-                  ＋ Input
-                </button>
-                <button onClick={() => addIONode("output")} title="Add an output to this subgraph">
-                  ＋ Output
-                </button>
-              </span>
-            )}
-            {activeDefName && (
-              <span
-                className="tb-def-badge"
-                title="You are editing a shared reusable subgraph definition — changes apply to every instance"
-              >
-                ⬡ editing definition · live-linked
-              </span>
-            )}
-          </div>
-          <ReactFlow
-            nodes={display.nodes}
-            edges={display.edges}
-            nodeTypes={nodeTypes}
-            onNodesChange={onDisplayNodesChange}
-            onEdgesChange={onDisplayEdgesChange}
-            onConnect={onConnect}
-            onSelectionChange={onSelectionChange}
-            onNodeClick={(_, n) => {
-              setSelectedId(n.id);
-              setSelectedPort(null);
-              setValue(null);
-              setStale(false);
-              setError(null);
+          </aside>
+
+          <main
+            className="canvas"
+            onMouseMove={(e) => {
+              paneScreenPos.current = { x: e.clientX, y: e.clientY };
             }}
-            onNodeDoubleClick={onNodeDoubleClick}
-            onEdgeMouseEnter={onEdgeEnter}
-            onEdgeMouseLeave={onEdgeLeave}
-            onInit={(inst) => {
-              flowRef.current = inst;
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const name = e.dataTransfer.getData("application/op-name");
-              if (!name) return;
-              const pos = flowRef.current?.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-              addNode(name, pos);
-            }}
-            fitView
           >
-            <Background />
-            <Controls />
-          </ReactFlow>
-        </main>
+            <div className="canvas-toolbar">
+              <div className="breadcrumb">
+                {path.map((seg, i) => {
+                  const label = segLabel(seg);
+                  return (
+                    <span key={seg} className="bc-item">
+                      {i > 0 && <span className="bc-sep">›</span>}
+                      <button
+                        className={`bc-seg ${isDefScope(seg) ? "def" : ""}`}
+                        disabled={i === path.length - 1}
+                        onClick={() => navigateTo(i)}
+                      >
+                        {label}
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+              {groupableIds.length >= 2 && (
+                <>
+                  <button className="tb-primary" onClick={groupSelection}>
+                    ▦ Group {groupableIds.length} nodes
+                  </button>
+                  <button
+                    className="tb-primary"
+                    onClick={promoteToReusable}
+                    title="Group these nodes and save as a reusable named subgraph"
+                  >
+                    ⬡ Save as subgraph
+                  </button>
+                </>
+              )}
+              {scope !== ROOT_SCOPE && (
+                <span className="tb-group">
+                  <button onClick={() => addIONode("input")} title="Add an input to this subgraph">
+                    ＋ Input
+                  </button>
+                  <button onClick={() => addIONode("output")} title="Add an output to this subgraph">
+                    ＋ Output
+                  </button>
+                </span>
+              )}
+              {activeDefName && (
+                <span
+                  className="tb-def-badge"
+                  title="You are editing a shared reusable subgraph definition — changes apply to every instance"
+                >
+                  ⬡ editing definition · live-linked
+                </span>
+              )}
+            </div>
+            <ReactFlow
+              nodes={display.nodes}
+              edges={display.edges}
+              nodeTypes={nodeTypes}
+              onNodesChange={onDisplayNodesChange}
+              onEdgesChange={onDisplayEdgesChange}
+              onConnect={onConnect}
+              onSelectionChange={onSelectionChange}
+              onNodeClick={(_, n) => {
+                setSelectedId(n.id);
+                setSelectedPort(null);
+                setValue(null);
+                setStale(false);
+                setError(null);
+              }}
+              onNodeDoubleClick={onNodeDoubleClick}
+              onEdgeMouseEnter={onEdgeEnter}
+              onEdgeMouseLeave={onEdgeLeave}
+              onInit={(inst) => {
+                flowRef.current = inst;
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const name = e.dataTransfer.getData("application/op-name");
+                if (!name) return;
+                const pos = flowRef.current?.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                addNode(name, pos);
+              }}
+              fitView
+            >
+              <Background />
+              <Controls />
+            </ReactFlow>
+          </main>
 
-        <aside className="inspector">
-          {selected && selectedInterface ? (
-            <>
-              <h2>{selectedInterface.type === "input" ? "▸ Input" : "Output ▸"}</h2>
-              <label className="row">
-                <span>name</span>
-                <input
-                  type="text"
-                  value={(selectedInterface.data as { label: string }).label}
-                  onChange={(e) => renameNode(selected.id, e.target.value)}
-                  style={{ width: 130 }}
-                />
-              </label>
-              <p className="muted">
-                A {selectedInterface.type} port of this subgraph. Wire it to a member; the group node gets a matching port.
-              </p>
-            </>
-          ) : selected && selectedInstance ? (
-            <>
-              <h2>⬡ Reusable subgraph</h2>
-              <label className="row">
-                <span>definition</span>
-                <input
-                  type="text"
-                  value={defs[instanceDefName(selected)]?.label ?? instanceDefName(selected)}
-                  onChange={(e) => renameDef(instanceDefName(selected), e.target.value)}
-                  style={{ width: 130 }}
-                />
-              </label>
-              <p className="muted">{selectedGroupMembers} nodes · live-linked · edits apply to every instance</p>
-              <div className="transport-row">
-                <button onClick={() => enterInstance(selected.id)}>⬡ Edit definition</button>
-              </div>
-              {selectedGroupBoundary.outputs.length > 1 && (
+          <aside className="inspector">
+            {selected && selectedInterface ? (
+              <>
+                <h2>{selectedInterface.type === "input" ? "▸ Input" : "Output ▸"}</h2>
                 <label className="row">
-                  <span>preview</span>
-                  <select value={selectedPort ?? selectedGroupBoundary.outputs[0]?.id} onChange={(e) => setSelectedPort(e.target.value)}>
-                    {selectedGroupBoundary.outputs.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {activeDefName ? (
-                <p className="muted">
-                  Open an instance in <strong>Main</strong> to run — a definition has no bound inputs.
-                </p>
-              ) : (
-                <>
-                  <button className="run-btn" onClick={run} disabled={running}>
-                    {running ? "Running…" : "▶ Run / pull"}
-                  </button>
-                  <Preview value={value} error={error} stale={stale} />
-                </>
-              )}
-            </>
-          ) : selected && selectedGroup ? (
-            <>
-              <h2>▦ Group</h2>
-              <label className="row">
-                <span>name</span>
-                <input
-                  type="text"
-                  value={selectedGroup.label}
-                  onChange={(e) => renameNode(selected.id, e.target.value)}
-                  style={{ width: 130 }}
-                />
-              </label>
-              <p className="muted">{selectedGroupMembers} nodes · double-click to open</p>
-              <div className="transport-row">
-                <button onClick={() => enterGroup(selected.id)}>▦ Open</button>
-                <button onClick={() => dissolveGroup(selected.id)}>✕ Ungroup</button>
-              </div>
-              <div className="transport-row">
-                <button onClick={promoteToReusable} title="Save this group as a reusable named subgraph (live-linked)">
-                  ⬡ Save as reusable subgraph
-                </button>
-              </div>
-              {[...selectedGroupBoundary.inputs, ...selectedGroupBoundary.outputs].length > 0 && (
-                <div className="params">
-                  <h2>Ports</h2>
-                  {selectedGroupBoundary.inputs.map((p) => (
-                    <label className="row" key={p.id}>
-                      <span>
-                        in <em style={{ color: kindColor(p.kind), fontStyle: "normal" }}>{p.kind}</em>
-                      </span>
-                      <input type="text" value={p.label} onChange={(e) => renameNode(p.id, e.target.value)} style={{ width: 110 }} />
-                    </label>
-                  ))}
-                  {selectedGroupBoundary.outputs.map((p) => (
-                    <label className="row" key={p.id}>
-                      <span>
-                        out <em style={{ color: kindColor(p.kind), fontStyle: "normal" }}>{p.kind}</em>
-                      </span>
-                      <input type="text" value={p.label} onChange={(e) => renameNode(p.id, e.target.value)} style={{ width: 110 }} />
-                    </label>
-                  ))}
-                </div>
-              )}
-              {selectedGroupBoundary.outputs.length > 1 && (
-                <label className="row">
-                  <span>preview</span>
-                  <select value={selectedPort ?? selectedGroupBoundary.outputs[0]?.id} onChange={(e) => setSelectedPort(e.target.value)}>
-                    {selectedGroupBoundary.outputs.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {activeDefName ? (
-                <p className="muted">
-                  Open an instance in <strong>Main</strong> to run — a definition has no bound inputs.
-                </p>
-              ) : (
-                <>
-                  <button className="run-btn" onClick={run} disabled={running}>
-                    {running ? "Running…" : "▶ Run / pull"}
-                  </button>
-                  <Preview value={value} error={error} stale={stale} />
-                </>
-              )}
-            </>
-          ) : selected && selectedSpec ? (
-            <>
-              <h2>{selectedSpec.label}</h2>
-              {selectedSpec.describe && <p className="muted">{selectedSpec.describe}</p>}
-              {selectedSpec.help && (
-                <div className="op-help">
-                  {selectedSpec.help.detail && <p className="op-help-detail">{selectedSpec.help.detail}</p>}
-                  {selectedSpec.help.math && (
-                    <div className="op-help-math">
-                      <MathTex tex={selectedSpec.help.math} />
-                    </div>
-                  )}
-                </div>
-              )}
-              <div className="params">
-                {selectedSpec.params.map((p) => (
-                  <ParamControl
-                    key={p.name}
-                    spec={p}
-                    value={(selected.data as unknown as NodeData).params[p.name]}
-                    onChange={(v) => setParam(p.name, v)}
+                  <span>name</span>
+                  <input
+                    type="text"
+                    value={(selectedInterface.data as { label: string }).label}
+                    onChange={(e) => renameNode(selected.id, e.target.value)}
+                    style={{ width: 130 }}
                   />
-                ))}
-                {selectedSpec.params.length === 0 && <span className="muted">no parameters</span>}
-              </div>
-
-              {selectedSpec.outputs.length > 1 && (
-                <label className="row">
-                  <span>output</span>
-                  <select value={selectedPort ?? selectedSpec.outputs[0]?.name} onChange={(e) => setSelectedPort(e.target.value)}>
-                    {selectedSpec.outputs.map((o) => (
-                      <option key={o.name} value={o.name}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </select>
                 </label>
-              )}
-
-              {activeDefName ? (
                 <p className="muted">
-                  Editing the <strong>{segLabel(defScopeId(activeDefName))}</strong> definition. Open an instance in <strong>Main</strong>{" "}
-                  to run — a definition has no bound inputs.
+                  A {selectedInterface.type} port of this subgraph. Wire it to a member; the group node gets a matching port.
                 </p>
-              ) : hasFeedback ? (
-                <>
-                  <div className="transport">
-                    <button className={`run-btn ${playing ? "live" : ""}`} onClick={() => setPlaying((p) => !p)}>
-                      {playing ? "⏸ Pause" : "▶ Play"}
-                    </button>
-                    <div className="transport-row">
-                      <button onClick={() => step(false)} disabled={playing} title="Advance one tick">
-                        ⏭ Step
-                      </button>
-                      <button onClick={resetSim} title="Reset to the seed">
-                        ⟲ Reset
-                      </button>
-                    </div>
-                    <p className="muted">Feedback loop — runs over time. One tick = one graph step.</p>
-                  </div>
-                  <Preview value={value} error={error} stale={stale} />
-                </>
-              ) : (
-                <>
-                  <label className="row live-row" title="Re-pull automatically when params or wiring change">
-                    <span>Auto-run (live)</span>
-                    <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+              </>
+            ) : selected && selectedInstance ? (
+              <>
+                <h2>⬡ Reusable subgraph</h2>
+                <label className="row">
+                  <span>definition</span>
+                  <input
+                    type="text"
+                    value={defs[instanceDefName(selected)]?.label ?? instanceDefName(selected)}
+                    onChange={(e) => renameDef(instanceDefName(selected), e.target.value)}
+                    style={{ width: 130 }}
+                  />
+                </label>
+                <p className="muted">{selectedGroupMembers} nodes · live-linked · edits apply to every instance</p>
+                <div className="transport-row">
+                  <button onClick={() => enterInstance(selected.id)}>⬡ Edit definition</button>
+                </div>
+                {selectedGroupBoundary.outputs.length > 1 && (
+                  <label className="row">
+                    <span>preview</span>
+                    <select value={selectedPort ?? selectedGroupBoundary.outputs[0]?.id} onChange={(e) => setSelectedPort(e.target.value)}>
+                      {selectedGroupBoundary.outputs.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                  <button className={`run-btn ${live ? "live" : ""}`} onClick={run} disabled={running}>
-                    {running ? "Running…" : live ? "● Live — re-running on change" : "▶ Run / pull"}
+                )}
+                {activeDefName ? (
+                  <p className="muted">
+                    Open an instance in <strong>Main</strong> to run — a definition has no bound inputs.
+                  </p>
+                ) : (
+                  <>
+                    <button className="run-btn" onClick={run} disabled={running}>
+                      {running ? "Running…" : "▶ Run / pull"}
+                    </button>
+                    <Preview value={value} error={error} stale={stale} />
+                  </>
+                )}
+              </>
+            ) : selected && selectedGroup ? (
+              <>
+                <h2>▦ Group</h2>
+                <label className="row">
+                  <span>name</span>
+                  <input
+                    type="text"
+                    value={selectedGroup.label}
+                    onChange={(e) => renameNode(selected.id, e.target.value)}
+                    style={{ width: 130 }}
+                  />
+                </label>
+                <p className="muted">{selectedGroupMembers} nodes · double-click to open</p>
+                <div className="transport-row">
+                  <button onClick={() => enterGroup(selected.id)}>▦ Open</button>
+                  <button onClick={() => dissolveGroup(selected.id)}>✕ Ungroup</button>
+                </div>
+                <div className="transport-row">
+                  <button onClick={promoteToReusable} title="Save this group as a reusable named subgraph (live-linked)">
+                    ⬡ Save as reusable subgraph
                   </button>
-                  <Preview value={value} error={error} stale={stale} />
-                </>
-              )}
-            </>
-          ) : (
-            <p className="muted">Click a node to edit its parameters and pull its output.</p>
+                </div>
+                {[...selectedGroupBoundary.inputs, ...selectedGroupBoundary.outputs].length > 0 && (
+                  <div className="params">
+                    <h2>Ports</h2>
+                    {selectedGroupBoundary.inputs.map((p) => (
+                      <label className="row" key={p.id}>
+                        <span>
+                          in <em style={{ color: kindColor(p.kind), fontStyle: "normal" }}>{p.kind}</em>
+                        </span>
+                        <input type="text" value={p.label} onChange={(e) => renameNode(p.id, e.target.value)} style={{ width: 110 }} />
+                      </label>
+                    ))}
+                    {selectedGroupBoundary.outputs.map((p) => (
+                      <label className="row" key={p.id}>
+                        <span>
+                          out <em style={{ color: kindColor(p.kind), fontStyle: "normal" }}>{p.kind}</em>
+                        </span>
+                        <input type="text" value={p.label} onChange={(e) => renameNode(p.id, e.target.value)} style={{ width: 110 }} />
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {selectedGroupBoundary.outputs.length > 1 && (
+                  <label className="row">
+                    <span>preview</span>
+                    <select value={selectedPort ?? selectedGroupBoundary.outputs[0]?.id} onChange={(e) => setSelectedPort(e.target.value)}>
+                      {selectedGroupBoundary.outputs.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {activeDefName ? (
+                  <p className="muted">
+                    Open an instance in <strong>Main</strong> to run — a definition has no bound inputs.
+                  </p>
+                ) : (
+                  <>
+                    <button className="run-btn" onClick={run} disabled={running}>
+                      {running ? "Running…" : "▶ Run / pull"}
+                    </button>
+                    <Preview value={value} error={error} stale={stale} />
+                  </>
+                )}
+              </>
+            ) : selected && selectedSpec ? (
+              <>
+                <h2>{selectedSpec.label}</h2>
+                {selectedSpec.describe && <p className="muted">{selectedSpec.describe}</p>}
+                {selectedSpec.help && (
+                  <div className="op-help">
+                    {selectedSpec.help.detail && <p className="op-help-detail">{selectedSpec.help.detail}</p>}
+                    {selectedSpec.help.math && (
+                      <div className="op-help-math">
+                        <MathTex tex={selectedSpec.help.math} />
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="params">
+                  {(refinedParams.value ?? selectedSpec.params).map((p) => (
+                    <ParamControl
+                      key={p.name}
+                      spec={p}
+                      value={(selected.data as unknown as NodeData).params[p.name]}
+                      onChange={(v) => setParam(p.name, v)}
+                    />
+                  ))}
+                  {selectedSpec.params.length === 0 && <span className="muted">no parameters</span>}
+                  {selectedSpec.paramsFor && refinedParams.error && <p className="muted param-note">{refinedParams.error.message}</p>}
+                </div>
+
+                {selectedSpec.outputs.length > 1 && (
+                  <label className="row">
+                    <span>output</span>
+                    <select value={selectedPort ?? selectedSpec.outputs[0]?.name} onChange={(e) => setSelectedPort(e.target.value)}>
+                      {selectedSpec.outputs.map((o) => (
+                        <option key={o.name} value={o.name}>
+                          {o.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {activeDefName ? (
+                  <p className="muted">
+                    Editing the <strong>{segLabel(defScopeId(activeDefName))}</strong> definition. Open an instance in <strong>Main</strong>{" "}
+                    to run — a definition has no bound inputs.
+                  </p>
+                ) : hasFeedback ? (
+                  <>
+                    <div className="transport">
+                      <button className={`run-btn ${playing ? "live" : ""}`} onClick={() => setPlaying((p) => !p)}>
+                        {playing ? "⏸ Pause" : "▶ Play"}
+                      </button>
+                      <div className="transport-row">
+                        <button onClick={() => step(false)} disabled={playing} title="Advance one tick">
+                          ⏭ Step
+                        </button>
+                        <button onClick={resetSim} title="Reset to the seed">
+                          ⟲ Reset
+                        </button>
+                      </div>
+                      <p className="muted">Feedback loop — runs over time. One tick = one graph step.</p>
+                    </div>
+                    <Preview value={value} error={error} stale={stale} />
+                  </>
+                ) : (
+                  <>
+                    <label className="row live-row" title="Re-pull automatically when params or wiring change">
+                      <span>Auto-run (live)</span>
+                      <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+                    </label>
+                    <button className={`run-btn ${live ? "live" : ""}`} onClick={run} disabled={running}>
+                      {running ? "Running…" : live ? "● Live — re-running on change" : "▶ Run / pull"}
+                    </button>
+                    <Preview value={value} error={error} stale={stale} />
+                  </>
+                )}
+              </>
+            ) : (
+              <p className="muted">Click a node to edit its parameters and pull its output.</p>
+            )}
+          </aside>
+          {cmdOpen && (
+            <CommandPalette
+              items={allSpecs.map((s) => ({ name: s.name, label: s.label, category: s.category, describe: s.describe }))}
+              onPick={insertFromCommand}
+              onClose={() => setCmdOpen(false)}
+            />
           )}
-        </aside>
-        {cmdOpen && (
-          <CommandPalette
-            items={allSpecs.map((s) => ({ name: s.name, label: s.label, category: s.category, describe: s.describe }))}
-            onPick={insertFromCommand}
-            onClose={() => setCmdOpen(false)}
-          />
-        )}
-        {hoverHelp && <HelpTooltip spec={hoverHelp.spec} rect={hoverHelp.rect} />}
-        {inspect && (
-          <FieldTooltip title={inspect.title} kind={inspect.kind} value={inspect.value} rect={inspect.rect} bundle={inspect.bundle} />
-        )}
-      </div>
+          {hoverHelp && <HelpTooltip spec={hoverHelp.spec} rect={hoverHelp.rect} />}
+          {inspect && (
+            <FieldTooltip title={inspect.title} kind={inspect.kind} value={inspect.value} rect={inspect.rect} bundle={inspect.bundle} />
+          )}
+        </div>
+      </NodeParamsContext.Provider>
     </PortHoverContext.Provider>
   );
 }
@@ -1118,6 +1156,14 @@ function ParamControl({
             </option>
           ))}
         </select>
+      </label>
+    );
+  }
+  if (spec.type === "string") {
+    return (
+      <label className="row">
+        <span title={spec.describe}>{spec.name}</span>
+        <input type="text" value={String(v)} placeholder={spec.describe} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
       </label>
     );
   }

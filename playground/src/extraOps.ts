@@ -30,6 +30,7 @@ import { REGION_OPS } from "../../src/gpu/graph/ops/regionOps";
 import { reactionDiffusionComplexOp } from "../../src/gpu/graph/ops/reactionDiffusionComplex";
 import { UMAP_OPS } from "../../src/gpu/graph/ops/umapOps";
 import { fdwtOp, idwtOp, thresholdDetailOp } from "../../src/gpu/graph/ops/waveletOps";
+import { spatialDataTableOp } from "./datasource/spatialDataTableOp";
 
 /** Idempotently register the element-algebra, wavelet and manifold op packs. Guards on the
  *  registry's actual state (`hasOp`) rather than a module-local flag, so it survives
@@ -72,6 +73,8 @@ export function registerExtraOps(): void {
     ...FILTER_OPS,
     ...REGION_OPS,
     ...CHANNEL_OPS,
+    // Playground-only: reads a SpatialData source's store (docs/spatialdata-source.md).
+    spatialDataTableOp,
   ];
   for (const op of ops) if (!hasOp(op.name)) registerOp(op);
 }

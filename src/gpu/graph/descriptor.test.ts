@@ -239,6 +239,17 @@ describe("review edge cases", () => {
     ]);
   });
 
+  it("carry a plain string param both ways", () => {
+    const params = z.object({ table: z.string().default(""), kind: z.enum(["a", "b"]).default("a") });
+    expect(paramSpecsOf({ params })).toEqual([
+      { name: "table", type: "string", default: "" },
+      { name: "kind", type: "enum", default: "a", options: ["a", "b"] },
+    ]);
+    const lifted = descriptorOf({ ...thresholdOp, descriptor: undefined, params: [{ name: "table", type: "string", default: "cells" }] });
+    expect(lifted.params.parse({})).toEqual({ table: "cells" });
+    expect(() => lifted.params.parse({ table: 3 })).toThrow();
+  });
+
   it("default a param no ParamSpec holds, as a fresh copy", () => {
     const op = defineOp(defineDescriptor({ ...plain, inputs: [], params: z.object({ weights: z.array(z.number()).default([1]) }) }), {
       inferShapes: () => [{ kind: "scalar" }],

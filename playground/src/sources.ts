@@ -6,7 +6,7 @@
 import type { GpuField, Graph, ParamSpec, Params, ShapeKind } from "../../src/gpu/graph";
 import { BODY_BLOCK_COUNT, seedSwarmBody } from "../../src/gpu/sim/body";
 import { seedGrayScott } from "../../src/gpu/sim/reactionDiffusion";
-import { residentTable } from "./datasource/tableRegistry";
+import { samplesOf, SOURCE_VALUE_NAME } from "./datasource/spatialDataSource";
 
 export interface SourceSpec {
   name: string;
@@ -351,85 +351,28 @@ const cellTable: SourceSpec = {
 };
 
 /**
- * The same five ports as `cellTable`, fed by a real SpatialData store.
+ * The stores a graph reads, as plain refs (docs/spatialdata-source.md). Does no I/O: the element
+ * nodes downstream (`SpatialData table`) open the stores, because only an op may await.
  *
- * Ports are FIXED and identical to the synthetic source's, deliberately. Making them the store's
- * actual column names would read better and would break every saved graph the moment a different
- * table was loaded — an edge names its port, so a renamed port is a dropped edge. Instead the
- * ports are stable and the CHOICE of column is a param, which is also what lets one graph be
- * pointed at a different table without rewiring.
- *
- * `typeColumn` / `markerColumn` are enums whose options come from the resident table. That works
- * with no change to the param system because `getSpec` rebuilds a source's spec from `SOURCES` on
- * every render (App.tsx), so `params` is re-read after each load.
- *
- * Loading happens in the store panel, not here; this only reads what is already resident. See
- * `datasource/tableRegistry.ts` for why the async part cannot live inside `make`.
+ * `samples` is not a declared param: it is a list, which no `ParamType` holds, and the node's own
+ * body edits it (URL rows, Open folder / Open .zip). The edge carries `{ samples }`, which the
+ * memo keys by content, so the elements re-read exactly when the list changes.
  */
-const spatialDataTable: SourceSpec = {
-  name: "spatialDataTable",
-  label: "SpatialData table",
-  describe: "Cell centroids and columns from a loaded SpatialData store. Load a store in the panel above first.",
-  outputs: [
-    { name: "points", kind: "points" },
-    { name: "type", kind: "points" },
-    { name: "marker", kind: "points" },
-    { name: "x", kind: "points" },
-    { name: "y", kind: "points" },
-  ],
-  // A getter, not a fixed array: the options are whatever the resident table has, and the spec is
-  // rebuilt per render so this is re-read after a load completes.
-  get params(): ParamSpec[] {
-    const r = residentTable();
-    const cat = r?.available.categorical ?? [];
-    const num = r?.available.numeric ?? [];
-    // `(none)` keeps the enum non-empty before a store is loaded, so the control renders rather
-    // than collapsing to a blank select.
-    const opts = (xs: string[]) => (xs.length > 0 ? xs : [NO_COLUMN]);
-    return [
-      { name: "typeColumn", type: "enum", default: opts(cat)[0]!, options: opts(cat), describe: "categorical column → `type`" },
-      { name: "markerColumn", type: "enum", default: opts(num)[0]!, options: opts(num), describe: "numeric column → `marker`" },
-    ];
-  },
+const spatialDataSource: SourceSpec = {
+  name: "spatialDataSource",
+  label: "SpatialData source",
+  describe: "One or more SpatialData stores, by URL or picked from disk. Feeds SpatialData table nodes.",
+  outputs: [{ name: "source", kind: "opaque" }],
+  params: [],
   make(g, params) {
-    const r = residentTable();
-    // Not loaded yet: empty fields rather than a throw. The graph stays buildable, the preview is
-    // empty, and pressing Load fixes it — which beats an exception that clears the canvas.
-    if (!r) return emptyTablePorts(g);
-    // A node added BEFORE a store was loaded holds `NO_COLUMN`, and a node carried over from
-    // another table holds a column name this one does not have. Falling back to the first column
-    // of the right kind matches what the enum's own default would be, so the node produces real
-    // data the moment a table lands instead of a silent all-zero column that reads as a bug.
-    const pick = (name: unknown, fallback: string[]): Float32Array => {
-      const wanted = typeof name === "string" ? name : "";
-      // `fallback` lists the columns of the right kind, so a name that exists but is the other kind
-      // (a numeric `cell_type` here, a categorical in the table it came from) is not accepted.
-      const chosen = fallback.includes(wanted) ? wanted : fallback[0];
-      const col = chosen ? r.columns.get(chosen) : undefined;
-      return col ? col.values : new Float32Array(r.n);
-    };
-    const column = (data: Float32Array, label: string) => g.source({ shape: { kind: "points", n: r.n }, dtype: "f32", data }, label);
-    return {
-      points: g.points(r.xs, r.ys),
-      type: column(pick(params.typeColumn, r.available.categorical), "sdTable.type"),
-      marker: column(pick(params.markerColumn, r.available.numeric), "sdTable.marker"),
-      x: column(r.xs.slice(), "sdTable.x"),
-      y: column(r.ys.slice(), "sdTable.y"),
-    };
+    const payload = { samples: samplesOf(params) };
+    return { source: g.source({ shape: { kind: "opaque", name: SOURCE_VALUE_NAME }, dtype: "f32", payload }, "spatialData") };
   },
 };
 
-/** Shown when no store is loaded, so the enum control still has something to render. */
-const NO_COLUMN = "(load a store)";
-
-function emptyTablePorts(g: Graph): Record<string, GpuField> {
-  const none = () => g.source({ shape: { kind: "points", n: 0 }, dtype: "f32", data: new Float32Array(0) }, "sdTable.empty");
-  return { points: g.points([], []), type: none(), marker: none(), x: none(), y: none() };
-}
-
 export const SOURCES: SourceSpec[] = [
   cellTable,
-  spatialDataTable,
+  spatialDataSource,
   ringPoints,
   blobPoints,
   grayScottSeed,
