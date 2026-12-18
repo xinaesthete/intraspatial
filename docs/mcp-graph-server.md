@@ -66,6 +66,14 @@ the two with its refs unchanged:
 MDV says `region` where a local server says `store`. MDV has a project around its regions; a bare
 server has only a folder of stores. Mapping one to the other is the host's job.
 
+What a resolver gives back is expected to change. Today it hands over host arrays, which the graph
+uploads at its sources. The direction is an interface that can represent device buffers (a
+`GPUBuffer` or texture with its dtype, shape and placement), and for that to become the main way
+data enters a graph: a column MDV already holds on the device, or a tile a decoder wrote there,
+goes in without a copy through the host. That is the first standing priority applied at the
+boundary. It also makes the interface the one place a headless summary reads back from, and the
+place the tile's draw path never does.
+
 Points and shapes are where parquet enters (parquet-wasm alone is 6.6 MB in sd.js). A graph that
 reads zarr points, or reads shapes as ragged arrays, would need none of it. That is one reason to
 want the zarr drafts for points and shapes.
@@ -208,8 +216,8 @@ express what they need:
 | --- | --- | --- |
 | **Port groups, optional inputs, derived outputs** in the GPU runtime | zonal statistics (any number of channels), anchor screen (any number of features), cross-PCF (a types × types × bins result whose size follows from the input), any op with an optional mask or domain | in the descriptor (ADR-0026); `defineOp` refuses them, and the executor and `GraphNode` change when an op needs them |
 | **A domain value**: the region the data covers, as a mask or polygon on a value | density ρ = N / \|ROI\|, edge correction (`muspan-cell-stats-plan.md` §5) | no extent or support in the value lattice (ADR-0005 `support`, ADR-0018 `boundsOf`, both unbuilt) |
-| **Results as tables** | anchor screen ("one row per sample and feature"), zonal statistics per region, patch grid | intraspatial's values are grids, points, matrices and bundles. Either a `table` kind, or a convention (a matrix with named columns) that MDV maps to its `table` output |
-| **Repeated runs**: the same subgraph many times with a shuffle | permutation envelopes, MDV's anchor screen shuffles (999 in SIMBA) | the graph loops only through feedback edges. A repeat-and-reduce node, or the host loops and the graph runs once per draw |
+| **A `table` kind** | anchor screen ("one row per sample and feature"), zonal statistics per region, patch grid | to add. Named, typed columns of one length, each a device buffer, one row per entity; MDV's `table` output is its counterpart. Unlike a bundle, whose parts the type fixes, a table's columns follow from params and inputs (`deriveOutputs`) |
+| **Repeated runs**: the same subgraph many times with a shuffle | permutation envelopes, MDV's anchor screen shuffles (999 in SIMBA) | a node: it runs a subgraph definition N times, varying a seed, and reduces the results (an envelope, a rank, a p-value). Subgraph definitions exist already; the executor work is running one repeatedly with its leases recycled and the seed outside the memo key |
 | **Host-side steps** stay host-side | the patch layout is data-dependent (`patch-grid.md`), so only `patchSupport` is a node | as it should be: the recipe names the host step, and the op starts where the data is on the device |
 
 **Cross-PCF first.** It is the statistic people ask for most, and it needs derived outputs and a
@@ -280,7 +288,9 @@ createGraphTools({
 })
 ```
 
-It depends only on `intraspatial/graph/descriptor`, which imports nothing but zod. MDV's server
+It depends only on `intraspatial/graph/descriptor`, which imports nothing but zod. MDV's
+descriptors are expected to become runtime-free in the same way, so the tool layer depends on
+neither runtime: a host passes descriptors in and a runtime behind `run`. MDV's server
 adds its tools (datasources, charts) beside these. MDV's own embedding plan
 (`docs/design/workspace/runtime-plan.md`, "Embedding charts outside MDV") asks the same of its
 charts: a host with no app around it, and the zod schema as the input. Its loaders rely on
@@ -293,7 +303,7 @@ tools can come before the tile.
    through it. Useful without MCP, and the shape MDV reads.
 2. **Descriptors and statistics.** Categories and help in core; the fields above on analysis ops;
    the first recipes. The statistics as ops, once their prerequisites land: derived outputs and a
-   domain value for cross-PCF, then port groups, tables and repeated runs for the rest. Useful to
+   domain value for cross-PCF, then port groups, the `table` kind and the repeat node for the rest. Useful to
    the composer and MDV without MCP.
 3. **Headless server.** `packages/mcp`: `list_ops`, `describe_op`, the graph tools, `run_graph`;
    synthetic sources and local stores. No tile. Shows whether Dawn holds up in a server, and
