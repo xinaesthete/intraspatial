@@ -139,7 +139,15 @@ const depadFn = tgpu
       // fractional `row` silently scrambles the source index (row 8.875 reads 8.875*rowFloats,
       // landing most of a row away). That produced a plausible-looking but wrong grid: mass in
       // the right ballpark, in the wrong cells. Keep the truncation explicit.
-      const row = d.u32(std.floor(d.f32(i) / d.f32(w)));
+      let row = d.u32(std.floor(d.f32(i) / d.f32(w)));
+      // The float quotient is not exact on every device: Metal's can land just under a whole row
+      // at i = row * w (column 0), flooring to the row above and reading its padding. Correct it.
+      if (row * w > i) {
+        row = row - 1;
+      }
+      if (i - row * w >= w) {
+        row = row + 1;
+      }
       const col = i - row * w;
       depadLayout.$.dst[i] = depadLayout.$.src[row * depadLayout.$.params.rowFloats + col]!;
     }

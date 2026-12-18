@@ -146,7 +146,14 @@ const splatFn = tgpu
     if (idx < P.w * P.h) {
       // Integer division, spelled out: `idx / P.w` on u32 operands transpiles to FLOAT division
       // here, which silently scrambles the row/col split (see splatDensity's depad kernel).
-      const row = d.u32(std.floor(d.f32(idx) / d.f32(P.w)));
+      let row = d.u32(std.floor(d.f32(idx) / d.f32(P.w)));
+      // The float quotient can be inexact (Metal's lands just under a whole row at column 0): correct it.
+      if (row * P.w > idx) {
+        row = row - 1;
+      }
+      if (idx - row * P.w >= P.w) {
+        row = row + 1;
+      }
       const col = idx - row * P.w;
       const wx = P.minX + (d.f32(col) + 0.5) * P.cw; // cell CENTRE, as the reference samples
       const wy = P.minY + (d.f32(row) + 0.5) * P.ch;
