@@ -159,8 +159,7 @@ React out of it. What draws:
 Start on deck and measure the size. Set a size budget before adding to it. What the sandbox allows
 was measured by sd.js's probe, and only in Claude Desktop: WebGPU, blob workers and WASM pass there.
 Under the spec's default CSP, blob workers and WASM are blocked, and claude.ai and Claude Science
-are unmeasured. intraspatial needs WebGPU and nothing else, so the tile can drop any fallback that
-needs WebGL. It still needs workers for decoding chunks, and WASM for HTJ2K images.
+are unmeasured. The tile needs workers for decoding chunks, and WASM for HTJ2K images.
 
 The controls in the tile come from `controlsOf` (ADR-0026): values, shape and readers. A tile that
 shows a node's controls needs no op-specific code.
