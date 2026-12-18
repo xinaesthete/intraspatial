@@ -285,7 +285,9 @@ function isNumericLeaf(node: unknown): boolean {
 export function describeOpenTables(sdata: SpatialData): OpenTableInfo[] {
   return Object.entries(storeTree(sdata).tables ?? {}).map(([name, node]) => {
     const obsm = (node as Record<string, unknown>).obsm;
-    const spatial = getArrayMetadata(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined)?.shape;
+    const meta = getArrayMetadata(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined);
+    // An unrecognised metadata record has no typed `shape`; only a numeric list is one.
+    const spatial = meta && Array.isArray(meta.shape) ? (meta.shape as number[]) : undefined;
     // `describeColumns` calls any non-categorical leaf numeric; here only a numeric dtype counts.
     const columns = describeColumns((node as Record<string, unknown>).obs).filter(
       (c) => c.name !== "_index" && (c.kind === "categorical" || isNumericLeaf(c.node)),
