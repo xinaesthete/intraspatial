@@ -79,6 +79,15 @@ describe("spatialDataTable source", () => {
     expect(dataOf(g, out.marker!)).toEqual([10, 20, 30]);
   });
 
+  it("does not accept a retained name that is the wrong kind of column", () => {
+    resident.mockReturnValue(table());
+    const g = new Graph();
+    // `area` exists in this table but is numeric: as `typeColumn` it must fall back, not leak through.
+    const out = spec.make(g, { typeColumn: "area", markerColumn: "cell_type" });
+    expect(dataOf(g, out.type!)).toEqual([0, 1, 2]);
+    expect(dataOf(g, out.marker!)).toEqual([10, 20, 30]);
+  });
+
   it("gives the graph its own copy of x and y, so mutating one port cannot touch the table", () => {
     const t = table();
     resident.mockReturnValue(t);

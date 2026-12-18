@@ -1,6 +1,6 @@
 import type { Connection, Edge, Node, NodeTypes } from "@xyflow/react";
 import { addEdge, Background, Controls, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import type { EdgeChange, NodeChange } from "@xyflow/react";
@@ -13,6 +13,7 @@ import { CommandPalette } from "./CommandPalette";
 import type { Example } from "./examples";
 import { EXAMPLES } from "./examples";
 import { registerExtraOps } from "./extraOps";
+import { subscribeRegistry, registryVersion } from "./datasource/tableRegistry";
 import { StorePanel } from "./StorePanel";
 import { FieldTooltip } from "./FieldTooltip";
 import { GroupNode } from "./GroupNode";
@@ -97,6 +98,9 @@ const initialEdges: Edge[] = [
 ];
 
 export default function App() {
+  // The inspector reads a source's params from `getSpec` on each render, and a SpatialData source's
+  // column options come from the registry — so a finished load has to re-render this component too.
+  useSyncExternalStore(subscribeRegistry, registryVersion);
   const [nodes, setNodes] = useNodesState(initialNodes);
   const [edges, setEdges] = useEdgesState(initialEdges);
   const [selectedId, setSelectedId] = useState<string | null>("n2");

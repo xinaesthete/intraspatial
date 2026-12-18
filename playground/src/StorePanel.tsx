@@ -38,7 +38,7 @@ export function StorePanel() {
         spellCheck={false}
         onChange={(e) => setUrl(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") void loadStore(url.trim());
+          if (e.key === "Enter" && !busy) void loadStore(url.trim());
         }}
       />
       <button className="palette-btn" disabled={busy} onClick={() => void loadStore(url.trim())}>

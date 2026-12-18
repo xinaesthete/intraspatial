@@ -34,6 +34,11 @@ export function openSpatialData(url: string): Promise<SpatialData> {
       return sd.readZarr(storeReference(url));
     })();
     storeCache.set(url, cached);
+    // A failed open is not worth remembering: clicking Open again should try again.
+    const attempt = cached;
+    attempt.catch(() => {
+      if (storeCache.get(url) === attempt) storeCache.delete(url);
+    });
   }
   return cached;
 }

@@ -142,6 +142,36 @@ describe("loadTable", () => {
   });
 });
 
+describe("overlapping loads", () => {
+  it("drops a slow read that a later load has superseded", async () => {
+    const rows = { ...cellTable.syntheticCellTable(), rowOrder: { xs: [1, 2, 3], ys: [4, 5, 6] } };
+    listCellTables.mockResolvedValue([info("a", true), info("b", true)]);
+    await loadStore("http://store/A");
+    let finishA!: () => void;
+    readCellTable.mockImplementationOnce(() => new Promise((resolve) => (finishA = () => resolve(rows))));
+    readObsColumn.mockResolvedValue({ values: Float32Array.of(1, 2, 3) });
+    const slowA = loadTable("http://store/A", "a");
+    await loadStore("http://store/B");
+    finishA();
+    await slowA;
+    // A's table must not be installed under B's listing.
+    expect(residentTable()).toBeUndefined();
+    expect(getRegistry().url).toBe("http://store/B");
+  });
+
+  it("drops a failure from a superseded load too", async () => {
+    listCellTables.mockResolvedValue([info("a", true), info("b", true)]);
+    await loadStore("http://store/A2");
+    let failA!: () => void;
+    readCellTable.mockImplementationOnce(() => new Promise((_, reject) => (failA = () => reject(new Error("late")))));
+    const slowA = loadTable("http://store/A2", "a");
+    await loadStore("http://store/B2");
+    failA();
+    await slowA;
+    expect(getRegistry().status).toBe("ready");
+  });
+});
+
 describe("subscription", () => {
   it("notifies listeners and bumps the version on each change, until unsubscribed", async () => {
     listCellTables.mockResolvedValue([info("cells", true), info("more", true)]);

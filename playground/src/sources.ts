@@ -402,7 +402,10 @@ const spatialDataTable: SourceSpec = {
     // data the moment a table lands instead of a silent all-zero column that reads as a bug.
     const pick = (name: unknown, fallback: string[]): Float32Array => {
       const wanted = typeof name === "string" ? name : "";
-      const col = r.columns.get(wanted) ?? (fallback[0] ? r.columns.get(fallback[0]) : undefined);
+      // `fallback` lists the columns of the right kind, so a name that exists but is the other kind
+      // (a numeric `cell_type` here, a categorical in the table it came from) is not accepted.
+      const chosen = fallback.includes(wanted) ? wanted : fallback[0];
+      const col = chosen ? r.columns.get(chosen) : undefined;
       return col ? col.values : new Float32Array(r.n);
     };
     const column = (data: Float32Array, label: string) => g.source({ shape: { kind: "points", n: r.n }, dtype: "f32", data }, label);

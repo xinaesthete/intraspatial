@@ -75,6 +75,10 @@ function set(next: Partial<RegistryState>): void {
   for (const fn of listeners) fn();
 }
 
+// Each load takes a ticket and drops its results if a later load has started since: a slow read of
+// store A must not install A's table after the user has moved on to store B.
+let generation = 0;
+
 let sdataCache: { url: string; sdata: SpatialData } | undefined;
 
 async function openCached(url: string): Promise<SpatialData> {
@@ -86,9 +90,11 @@ async function openCached(url: string): Promise<SpatialData> {
 
 /** Open a store and list its tables. Does not read any cell data. */
 export async function loadStore(url: string): Promise<void> {
+  const mine = ++generation;
   set({ url, status: "loading", message: `opening ${url}`, tables: [], resident: undefined });
   try {
     const tables = await listCellTables(await openCached(url));
+    if (mine !== generation) return;
     const usable = tables.filter((t) => t.hasCentroids);
     if (usable.length === 0) {
       set({ status: "error", message: `no table in this store has obsm/spatial centroids (${tables.length} tables seen)` });
@@ -98,7 +104,7 @@ export async function loadStore(url: string): Promise<void> {
     // Nothing to choose between: read it now rather than leave a one-item dropdown to click.
     if (usable.length === 1) await loadTable(url, usable[0]!.name);
   } catch (err) {
-    set({ status: "error", message: (err as Error).message });
+    if (mine === generation) set({ status: "error", message: (err as Error).message });
   }
 }
 
@@ -112,6 +118,7 @@ export async function loadStore(url: string): Promise<void> {
  * tens, not thousands.
  */
 export async function loadTable(url: string, table: string): Promise<void> {
+  const mine = ++generation;
   set({ url, status: "loading", message: `reading ${table}` });
   try {
     const sdata = await openCached(url);
@@ -119,6 +126,7 @@ export async function loadTable(url: string, table: string): Promise<void> {
     // NO_TYPE_COLUMN: this reads the ROW ORDER, not the per-type split, so the grouping column is
     // irrelevant here — the columns come back separately and stay aligned to the same rows.
     const meta = await readCellTable(sdata, { table, typeColumn: NO_TYPE_COLUMN });
+    if (mine !== generation) return;
     const order = meta.rowOrder;
     if (!order) {
       set({ status: "error", message: `table '${table}' produced no row order` });
@@ -143,13 +151,14 @@ export async function loadTable(url: string, table: string): Promise<void> {
       }
     }
 
+    if (mine !== generation) return;
     set({
       resident: { url, table, n: xs.length, xs, ys, columns, available: { categorical, numeric }, meta },
       status: "ready",
       message: `${xs.length.toLocaleString()} cells · ${columns.size} columns`,
     });
   } catch (err) {
-    set({ status: "error", message: (err as Error).message });
+    if (mine === generation) set({ status: "error", message: (err as Error).message });
   }
 }
 
