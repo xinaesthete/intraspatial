@@ -51,7 +51,14 @@ const decimateFn = tgpu
     const total = layout.$.params.ow * layout.$.params.oh;
     if (i < total) {
       // u32 `/` is float division in TGSL — spell integer division out.
-      const orow = d.u32(std.floor(d.f32(i) / d.f32(layout.$.params.ow)));
+      let orow = d.u32(std.floor(d.f32(i) / d.f32(layout.$.params.ow)));
+      // The float quotient can be inexact (Metal's lands just under a whole row at column 0): correct it.
+      if (orow * layout.$.params.ow > i) {
+        orow = orow - 1;
+      }
+      if (i - orow * layout.$.params.ow >= layout.$.params.ow) {
+        orow = orow + 1;
+      }
       const ocol = i - orow * layout.$.params.ow;
       const x0 = ocol * layout.$.params.factor;
       const y0 = orow * layout.$.params.factor;
