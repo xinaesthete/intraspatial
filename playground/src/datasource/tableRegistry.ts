@@ -95,6 +95,8 @@ export async function loadStore(url: string): Promise<void> {
       return;
     }
     set({ tables: usable, status: "ready", message: `${usable.length} table(s) with centroids` });
+    // Nothing to choose between: read it now rather than leave a one-item dropdown to click.
+    if (usable.length === 1) await loadTable(url, usable[0]!.name);
   } catch (err) {
     set({ status: "error", message: (err as Error).message });
   }

@@ -31,9 +31,9 @@ beforeEach(() => {
 
 describe("loadStore", () => {
   it("keeps only the tables that have centroids", async () => {
-    listCellTables.mockResolvedValue([info("cells", true), info("bins", false)]);
+    listCellTables.mockResolvedValue([info("cells", true), info("more", true), info("bins", false)]);
     await loadStore("http://store/a");
-    expect(getRegistry().tables.map((t) => t.name)).toEqual(["cells"]);
+    expect(getRegistry().tables.map((t) => t.name)).toEqual(["cells", "more"]);
     expect(getRegistry().status).toBe("ready");
   });
 
@@ -51,7 +51,8 @@ describe("loadStore", () => {
   });
 
   it("drops the previously resident table", async () => {
-    listCellTables.mockResolvedValue([info("cells", true, [["area", "numeric"]])]);
+    const two = [info("cells", true, [["area", "numeric"]]), info("more", true)];
+    listCellTables.mockResolvedValue(two);
     readCellTable.mockResolvedValue({ ...cellTable.syntheticCellTable(), rowOrder: { xs: [1, 2, 3], ys: [4, 5, 6] } });
     readObsColumn.mockResolvedValue({ values: Float32Array.of(1, 2, 3) });
     await loadStore("http://store/d");
@@ -62,12 +63,30 @@ describe("loadStore", () => {
   });
 });
 
+describe("a store with a single usable table", () => {
+  it("loads that table without being asked", async () => {
+    listCellTables.mockResolvedValue([info("cells", true, [["area", "numeric"]]), info("bins", false)]);
+    readCellTable.mockResolvedValue({ ...cellTable.syntheticCellTable(), rowOrder: { xs: [1, 2, 3], ys: [4, 5, 6] } });
+    readObsColumn.mockResolvedValue({ values: Float32Array.of(1, 2, 3) });
+    await loadStore("http://store/one");
+    expect(residentTable()).toMatchObject({ table: "cells", n: 3 });
+    expect(getRegistry().status).toBe("ready");
+  });
+
+  it("leaves the choice to the user when there are several", async () => {
+    listCellTables.mockResolvedValue([info("a", true), info("b", true)]);
+    await loadStore("http://store/two");
+    expect(residentTable()).toBeUndefined();
+    expect(readCellTable).not.toHaveBeenCalled();
+  });
+});
+
 describe("loadTable", () => {
   const url = "http://store/t";
   const centroids = { ...cellTable.syntheticCellTable(), rowOrder: { xs: [1, 2, 3], ys: [4, 5, 6] } };
 
   async function open(columns: Array<[string, "categorical" | "numeric"]>) {
-    listCellTables.mockResolvedValue([info("cells", true, columns)]);
+    listCellTables.mockResolvedValue([info("cells", true, columns), info("more", true)]);
     readCellTable.mockResolvedValue(centroids);
     await loadStore(url);
   }
@@ -125,7 +144,7 @@ describe("loadTable", () => {
 
 describe("subscription", () => {
   it("notifies listeners and bumps the version on each change, until unsubscribed", async () => {
-    listCellTables.mockResolvedValue([info("cells", true)]);
+    listCellTables.mockResolvedValue([info("cells", true), info("more", true)]);
     const fn = vi.fn();
     const off = subscribeRegistry(fn);
     const v0 = registryVersion();

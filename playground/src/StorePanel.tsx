@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { LocalStorePicker } from "./LocalStorePicker";
 import { getRegistry, loadStore, loadTable, registryVersion, subscribeRegistry } from "./datasource/tableRegistry";
 
 /** A convenience default, not a dependency — the same local store `cellStatsMain` opens. */
@@ -43,6 +44,14 @@ export function StorePanel() {
       <button className="palette-btn" disabled={busy} onClick={() => void loadStore(url.trim())}>
         {busy ? "Loading…" : "Open store"}
       </button>
+      {/* A pick is a `local:` key the readers treat exactly like a URL, so it goes through the same path. */}
+      <LocalStorePicker
+        disabled={busy}
+        onPick={(key) => {
+          setUrl(key);
+          void loadStore(key);
+        }}
+      />
 
       {reg.tables.length > 0 && (
         <label className="row">
