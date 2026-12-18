@@ -1,5 +1,12 @@
 # intraspatial
 
+## 0.10.0
+
+### Minor Changes
+
+- 8fe0149: `OpType` gains an optional `paramsFor(current, upstream)`: controls refined by what is wired in (a store's table names offered as an `enum` in place of a free-text name). It is synchronous, reading what an input already holds; a UI calls it, the executor does not.
+- 7d98385: `patchGrid` takes an optional lattice `phase` (per axis, in `[0, stride)`) that moves each component's grid back from its bounding box; phase 0 is SIMBA's grid, unchanged. `axisStarts` and `patchCandidates` take the phase too, and `PatchGrid` reports it as `phasePx`.
+
 ## 0.9.1
 
 ### Patch Changes
