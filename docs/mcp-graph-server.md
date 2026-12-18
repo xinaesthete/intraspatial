@@ -216,7 +216,7 @@ express what they need:
 | --- | --- | --- |
 | **Port groups, optional inputs, derived outputs** in the GPU runtime | zonal statistics (any number of channels), anchor screen (any number of features), cross-PCF (a types × types × bins result whose size follows from the input), any op with an optional mask or domain | in the descriptor (ADR-0026); `defineOp` refuses them, and the executor and `GraphNode` change when an op needs them |
 | **A domain value**: the region the data covers, as a mask or polygon on a value | density ρ = N / \|ROI\|, edge correction (`muspan-cell-stats-plan.md` §5) | no extent or support in the value lattice (ADR-0005 `support`, ADR-0018 `boundsOf`, both unbuilt) |
-| **A `table` kind** | anchor screen ("one row per sample and feature"), zonal statistics per region, patch grid | to add. Named, typed columns of one length, each a device buffer, one row per entity; MDV's `table` output is its counterpart. Unlike a bundle, whose parts the type fixes, a table's columns follow from params and inputs (`deriveOutputs`) |
+| **A `table` kind** | anchor screen ("one row per sample and feature"), zonal statistics per region, patch grid | to add. Named, typed columns of one length, each a device buffer, one row per entity; MDV's `table` output is its counterpart. A column holds a scalar per row or an ndarray per row (an embedding's coordinates, a spectrum, a g(r) curve per sample), with its trailing shape declared, so a result is not flattened into many scalar columns. Unlike a bundle, whose parts the type fixes, a table's columns follow from params and inputs (`deriveOutputs`) |
 | **Repeated runs**: the same subgraph many times with a shuffle | permutation envelopes, MDV's anchor screen shuffles (999 in SIMBA) | a node: it runs a subgraph definition N times, varying a seed, and reduces the results (an envelope, a rank, a p-value). Subgraph definitions exist already; the executor work is running one repeatedly with its leases recycled and the seed outside the memo key |
 | **Host-side steps** stay host-side | the patch layout is data-dependent (`patch-grid.md`), so only `patchSupport` is a node | as it should be: the recipe names the host step, and the op starts where the data is on the device |
 
@@ -290,7 +290,9 @@ createGraphTools({
 
 It depends only on `intraspatial/graph/descriptor`, which imports nothing but zod. MDV's
 descriptors are expected to become runtime-free in the same way, so the tool layer depends on
-neither runtime: a host passes descriptors in and a runtime behind `run`. MDV's server
+neither runtime: a host passes descriptors in and a runtime behind `run`. MDV is also expected to
+gain better ndarray support; its tables would then take ndarray columns, the same column form
+intraspatial's `table` kind declares, so a table crosses between the two without reshaping. MDV's server
 adds its tools (datasources, charts) beside these. MDV's own embedding plan
 (`docs/design/workspace/runtime-plan.md`, "Embedding charts outside MDV") asks the same of its
 charts: a host with no app around it, and the zod schema as the input. Its loaders rely on
