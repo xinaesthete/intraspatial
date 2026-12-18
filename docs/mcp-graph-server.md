@@ -20,8 +20,9 @@ The shape follows spatialdata.js's MCP server (`packages/mcp`, `apps/embed`,
 
 Two things here have no counterpart in sd.js:
 
-1. **The tool vocabulary mostly exists.** An op's descriptor (ADR-0026) already has its params as
-   zod, `paramsJSONSchema`, ports, port groups, derived outputs and readers.
+1. **The tool vocabulary has a shape already.** An op's descriptor (ADR-0026) has its params as
+   zod, `paramsJSONSchema`, ports, port groups, derived outputs and readers. What it says is
+   another matter: see [Descriptors an agent can use](#descriptors-an-agent-can-use).
 2. **The server can compute.** intraspatial runs on Node through Dawn (`backend.node.ts`). The
    server can run a graph itself and give the model numbers, with no tile open.
 
@@ -116,6 +117,85 @@ This needs readback, which the first standing priority avoids. It is allowed her
 the point of a headless run and is explicitly requested. It stays bounded (a size cap per output,
 counted with `instrument.ts`'s readback counter) and is never on the tile's path.
 
+## Descriptors an agent can use
+
+The tools are only as useful as what `list_ops` and `describe_op` say. The people this is for
+come with questions about their data: a biologist asks whether two cell types sit closer
+together than chance; an ecologist asks the same of two tree species; a materials scientist asks
+it of two phases. Today the descriptors answer none of these well.
+
+### Where they stand (2026-12-18)
+
+- **The analyses people ask for are not ops.** Cross-PCF, the topographical correlation map,
+  quadrat correlation, nearest-neighbour distance, ANNI, empty space, anchor screen, zonal
+  statistics and the patch grid are functions in `src/gpu/spatial`, and some are MDV ops. None
+  is a registered intraspatial op, so an agent listing ops never finds them.
+- **The registry is mostly simulation and plumbing.** 45 of the 66 ops core registers are
+  spring-model forces, bond-table parts and bucket-grid parts. The filter, region, channel and
+  UMAP packs are registered only by the playground (`playground/src/extraOps.ts`).
+- **The text says how, not what for.** `getisOrd` is "local hotspot z-scores over a box
+  neighbourhood", with no word on reading a z-score or testing every pixel at once. Some help is
+  internal shorthand (`zonalHistogram`: "R1's counts/CDF/edges/totals/moments"). `umap`,
+  `maskedDensity` and `gridIndex` are the exceptions, and the voice to copy: they say when to use
+  the op and why.
+- **Metadata is missing or in the wrong place.** Most core ops have no category; categories and
+  much of the help live in the playground (`OP_CATEGORY`, `OP_HELP`), out of an MCP server's
+  reach. Param help is patchy. Units are `world` and `cells`, never a physical unit. Ports say
+  their shape (`grid`, `matrix`) but not what goes in them: `PortDecl.describe` exists and is
+  mostly empty. Outputs such as a persistence diagram are `opaque`. No descriptor cites a source,
+  though `docs/cell-stats.md` does.
+
+### Three layers, one of them domain-specific
+
+| Layer | Says | Example |
+| --- | --- | --- |
+| primitive op | what it computes, in terms true in any domain | cross-PCF: "for two kinds of point, how much more often they are found at distance r than if placed at random" |
+| recipe | a question in one domain's words, as a subgraph of primitives | "are these two cell types colocalised?"; "do these two species avoid each other?" |
+| host | the data, with its domain's names | MDV's cell-type column; a forest plot's species column |
+
+Domain words stay in recipes and host refs. A primitive's text passes if it reads correctly to
+two domains: if it needs "cell" to make sense, it is a recipe. This keeps biology from leaking
+into ops other domains share. Many of these methods came from elsewhere anyway: Getis–Ord from
+geography, pair correlation from physics and ecology.
+
+Recipes are subgraph definitions, which the graph doc already has (`defs`), with a descriptor
+of their own. MDV would carry the biology recipes beside its biology ops. Other domains' recipes
+can live in packages of their own, and intraspatial ships none it cannot test.
+
+### What the descriptor gains
+
+Fields shared with MDV, none of them about a particular domain:
+
+| Field | On | Says |
+| --- | --- | --- |
+| `answers` | op, recipe | the question it answers, in one line |
+| `describe` | port | what goes in or comes out (the field exists; fill it) |
+| `interpret` | output | how to read the value: what 1 means for a PCF, what size of z-score matters |
+| `caveats` | op, recipe | assumptions and where it misleads: edge effects, the null model, testing many places at once |
+| `references` | op, recipe | the method's sources, as DOIs |
+| `tags` | op, recipe | the domain (recipes only) and the audience: `analysis`, `simulation`, `plumbing` |
+
+`list_ops` filters by tag. By default it shows recipes for the host's domains, then analysis
+primitives, and leaves simulation and plumbing out unless asked. A host declares its domains:
+MDV says biology; a server over a folder of SpatialData stores probably does too, since that is
+the format's field. A server with no domain shows primitives only.
+
+`describe_op` gives sizes in the frame's physical unit (µm for a SpatialData store) once the
+graph's frame is known, through the unit resolvers ADR-0018 added. An agent sets `sigma` in µm,
+not in grid cells.
+
+### The work
+
+- Register the spatial statistics as ops, starting from MDV's descriptors for cross-PCF, anchor
+  screen, patch grid and zonal statistics where they overlap.
+- Move categories and help from the playground into the descriptors, and register the analysis
+  packs in core.
+- Fill in port `describe`, param help and the new fields: analysis ops first, simulation last.
+- **An evaluation.** Sets of real questions, 15–20 each, and a check that an agent with only
+  `list_ops` and `describe_op` builds a sensible graph for each. Biology first, written with
+  biologists rather than invented. Then a second domain, even a small one: it is the check that
+  the primitives stayed domain-neutral.
+
 ## Two places a graph runs
 
 | | Headless (server) | Tile (browser) |
@@ -190,16 +270,18 @@ tools can come before the tile.
 
 1. **Node container in core.** `GraphDoc`, `validateGraph`, `buildGraph`; the composer saves
    through it. Useful without MCP, and the shape MDV reads.
-2. **Headless server.** `packages/mcp`: `list_ops`, `describe_op`, the graph tools, `run_graph`;
+2. **Descriptors.** The spatial statistics as ops; categories and help in core; the fields above
+   on analysis ops; the first recipes. Useful to the composer and MDV without MCP.
+3. **Headless server.** `packages/mcp`: `list_ops`, `describe_op`, the graph tools, `run_graph`;
    synthetic sources and local stores. No tile. Shows whether Dawn holds up in a server, and
-   whether agents compose graphs from descriptors alone.
-3. **Tile.** `show_graph`, `graph_status`, `report_graph`; drawn outputs; a size budget.
-4. **Steering.** The tile shows controls and edits through revisions; the agent sees the user's
+   with the evaluation, whether agents compose graphs from descriptors alone.
+4. **Tile.** `show_graph`, `graph_status`, `report_graph`; drawn outputs; a size budget.
+5. **Steering.** The tile shows controls and edits through revisions; the agent sees the user's
    changes.
-5. **MDV.** Its server takes `createGraphTools` with its descriptors and resolver.
+6. **MDV.** Its server takes `createGraphTools` with its descriptors and resolver.
 
 A skill that teaches graph composition (reading `describe_op`, wiring a reader, choosing a level)
-belongs with phase 2. sd.js's store and hosting skills are the models.
+belongs with phase 3. sd.js's store and hosting skills are the models.
 
 ## Open
 
@@ -210,7 +292,7 @@ belongs with phase 2. sd.js's store and hosting skills are the models.
 - **Subgraphs.** Keep `defs` in the doc, or expand them for the agent.
 - **Feedback and simulation.** Graphs with feedback edges advance in time (`advance`, `SimState`).
   `run_graph` would need a number of ticks, and the tile would need a play control. Leave out of
-  phase 2.
+  phase 3.
 - **Ops that need a CPU node** (wavelet nodes are CPU) run headless without trouble. In the tile
   they read back, which priority 1 forbids on the draw path. Should the tile refuse them, or allow
   them and say so?
