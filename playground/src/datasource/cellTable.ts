@@ -714,6 +714,15 @@ export async function readObsColumn(
 ): Promise<{ values: Float32Array; categories?: string[] }> {
   const tableNode = storeTree(sdata).tables?.[tableName];
   if (!tableNode) throw new Error(`readObsColumn: no table '${tableName}'`);
+  return readObsColumnFromNode(tableNode, tableName, column);
+}
+
+/** `readObsColumn` on a table's tree node, split out so it can be tested without a store. */
+export async function readObsColumnFromNode(
+  tableNode: unknown,
+  tableName: string,
+  column: string,
+): Promise<{ values: Float32Array; categories?: string[] }> {
   const obsNode = (tableNode as Record<string, unknown>).obs;
   const colNode = obsNode && typeof obsNode === "object" ? (obsNode as Record<string, unknown>)[column] : undefined;
   if (!colNode) {
