@@ -85,6 +85,14 @@ export interface OpType {
   inputs: PortSpec[];
   outputs: PortSpec[];
   params: ParamSpec[];
+  /** Controls whose choices depend on what is wired in: the tables of the store on the input edge,
+   *  offered as an `enum` in place of a free-text name. Given the node's current params and its
+   *  input values (positional, `undefined` where nothing is wired), returns specs that replace the
+   *  declared control of the same name; a param it does not return keeps its declared control.
+   *  Synchronous: it reads what an input already holds (an open store's metadata) and returns
+   *  nothing where that is not there yet, rather than fetching. A UI calls it; the executor never
+   *  does, so `execute` must still reject a name that does not exist. */
+  paramsFor?(current: Params, upstream: (FieldValue | undefined)[]): ParamSpec[];
   /** Derive output shapes from input shapes + params, so the graph can validate
    *  connections and size pools before running. */
   inferShapes(inputs: Shape[], params: Params): Shape[];

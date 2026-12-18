@@ -9,6 +9,8 @@ import type { OpHelp } from "../../src/gpu/graph";
 export const OP_CATEGORY: Record<string, string> = {
   // sources
   cellTable: "Sources",
+  spatialDataSource: "Sources",
+  spatialDataTable: "Sources",
   ringPoints: "Sources",
   blobPoints: "Sources",
   grayScottSeed: "Sources",

@@ -19,20 +19,21 @@
 // placement rides along on each cloud and is applied on the GPU (splatDensity).
 
 import type { SpatialData } from "@spatialdata/core";
+import { getArrayDtype, getArrayMetadata, isTextDataType, type ZarrDataType } from "zarrextra";
 import type { Affine3 } from "../../../src/datasource";
 import { centroidsToField } from "../../../src/datasource";
 import type { Graph } from "../../../src/gpu/graph/graph";
 import type { FieldProvenance, GpuField, ResolvedPlacement } from "../../../src/gpu/graph/handle";
 import { type Affine2, IDENTITY2, type NgffAxis, resolveNgffXY } from "../../../src/spatial/ngffTransform";
 import { makePointPattern, patternClouds } from "../../../src/spatial/pointPatterns";
-import { openSpatialData, storeTree } from "./spatialDataStore";
+import { openedSpatialData, openSpatialData, storeTree } from "./spatialDataStore";
 
 /** Default target table on the Leap034 store. */
 export const DEFAULT_CELL_TABLE = "Leap034_imc_cells";
 
 // The store is opened once, at the high level, and threaded by reference — see `spatialDataStore.ts`.
 // Re-exported so this module's callers (and `varMatrix`) keep a single datasource import.
-export { openSpatialData, storeTree };
+export { openedSpatialData, openSpatialData, storeTree };
 
 /** Pass as `typeColumn` to skip the split entirely and load every cell as ONE cloud.
  *
@@ -258,6 +259,49 @@ export async function readStrings1D(arr: ZarrArrayLike): Promise<string[]> {
   return out;
 }
 
+/** A table as the consolidated metadata describes it: no array is opened. */
+export interface OpenTableInfo {
+  readonly name: string;
+  readonly nRows: number;
+  /** Whether `obsm/spatial` has at least two columns of centroids. */
+  readonly hasCentroids: boolean;
+  readonly categorical: string[];
+  readonly numeric: string[];
+}
+
+/** Whether a leaf holds numbers, by the dtype in its consolidated metadata. A text column
+ *  (`donor = ["P1", "P2"]`) is not one, and an unknown dtype is not trusted to be. */
+function isNumericLeaf(node: unknown): boolean {
+  const dtype = getArrayDtype(node);
+  return dtype !== undefined && !isTextDataType(dtype);
+}
+
+/**
+ * The tables of an OPEN store, with their columns by kind, read from the consolidated metadata the
+ * open already parsed. Synchronous on purpose: describing what a store holds (a node's choices)
+ * should not wait on the network. `listCellTables` reads arrays too, for category names and the
+ * cell-type guess; this does not need them.
+ */
+export function describeOpenTables(sdata: SpatialData): OpenTableInfo[] {
+  return Object.entries(storeTree(sdata).tables ?? {}).map(([name, node]) => {
+    const obsm = (node as Record<string, unknown>).obsm;
+    const meta = getArrayMetadata(obsm && typeof obsm === "object" ? (obsm as Record<string, unknown>).spatial : undefined);
+    // An unrecognised metadata record has no typed `shape`; only a numeric list is one.
+    const spatial = meta && Array.isArray(meta.shape) ? (meta.shape as number[]) : undefined;
+    // `describeColumns` calls any non-categorical leaf numeric; here only a numeric dtype counts.
+    const columns = describeColumns((node as Record<string, unknown>).obs).filter(
+      (c) => c.name !== "_index" && (c.kind === "categorical" || isNumericLeaf(c.node)),
+    );
+    return {
+      name,
+      nRows: spatial?.[0] ?? 0,
+      hasCentroids: (spatial?.[1] ?? 0) >= 2,
+      categorical: columns.filter((c) => c.kind === "categorical").map((c) => c.name),
+      numeric: columns.filter((c) => c.kind === "numeric").map((c) => c.name),
+    };
+  });
+}
+
 /**
  * Inspect a SpatialData store: which tables are there, and which `obs` column in each one plausibly
  * holds the cell type?
@@ -346,6 +390,25 @@ const IDENTITY_AFFINE: Affine3 = {
     [0, 0, 1],
   ],
 };
+
+/** Read a full 1-D zarr array straight into a `Float32Array`, chunk by chunk. For a column that is
+ *  only going to be held as f32 anyway: going through `readArray1D` first builds a boxed
+ *  `number[]` of 8 bytes per value and then copies it. Handles int64 (`BigInt64Array`) too. */
+async function readFloat32_1D(arr: ZarrArrayLike): Promise<Float32Array> {
+  // Text would come back as NaN in every row, with the right length and no error.
+  if (isTextDataType(arr.dtype as ZarrDataType)) throw new Error(`a ${arr.dtype} array is text, not numbers`);
+  const n = arr.shape[0] ?? 0;
+  const cn = arr.chunks[0] ?? (n || 1);
+  const out = new Float32Array(n);
+  for (let ci = 0; ci < Math.ceil(n / cn); ci++) {
+    const chunk = await arr.getChunk([ci]);
+    const base = ci * cn;
+    const extent = Math.min(cn, n - base);
+    const stride = chunk.stride[0] ?? 1;
+    for (let i = 0; i < extent; i++) out[base + i] = Number(chunk.data[i * stride]!);
+  }
+  return out;
+}
 
 /** Read a full 1-D zarr array into a plain `number[]`, reassembling across its chunk grid.
  *  Handles int64 (`BigInt64Array` → `Number`) as well as float dtypes. */
@@ -697,6 +760,48 @@ export async function readCellTable(
  * linked highlight lights nothing, and the matrix is two solid colours. A CSR or co-located pattern
  * shows the machinery working AND has an answer to check it against.
  */
+/** One `obs` column, in TABLE ROW ORDER, as numbers.
+ *
+ *  `readCellTable` reads exactly one column — the one it groups on — and then throws the row order
+ *  away by splitting into per-type clouds. A filter graph wants the opposite: several columns, all
+ *  still aligned to `rowOrder`, because a mask is a property of the rows and every column has to
+ *  index the same way as the cloud it will be applied to.
+ *
+ *  A categorical is returned as its integer CODES plus the category names, so the UI can offer
+ *  "T cell" while the mask compares against 3. A numeric column comes back as-is. Either way the
+ *  result is one value per row, which is what `points{n}` with n lanes means downstream. */
+export async function readObsColumn(
+  sdata: SpatialData,
+  tableName: string,
+  column: string,
+): Promise<{ values: Float32Array; categories?: string[] }> {
+  const tableNode = storeTree(sdata).tables?.[tableName];
+  if (!tableNode) throw new Error(`readObsColumn: no table '${tableName}'`);
+  return readObsColumnFromNode(tableNode, tableName, column);
+}
+
+/** `readObsColumn` on a table's tree node, split out so it can be tested without a store. */
+export async function readObsColumnFromNode(
+  tableNode: unknown,
+  tableName: string,
+  column: string,
+): Promise<{ values: Float32Array; categories?: string[] }> {
+  const obsNode = (tableNode as Record<string, unknown>).obs;
+  const colNode = obsNode && typeof obsNode === "object" ? (obsNode as Record<string, unknown>)[column] : undefined;
+  if (!colNode) {
+    const have = describeColumns(obsNode)
+      .map((c) => c.name)
+      .join(", ");
+    throw new Error(`readObsColumn: no obs column '${column}' in '${tableName}'; available: ${have || "(none)"}`);
+  }
+  if (isCategorical(colNode)) {
+    const values = await readFloat32_1D(await leafAt(colNode, ["codes"]).get());
+    const categories = await readStrings1D(await leafAt(colNode, ["categories"]).get());
+    return { values, categories };
+  }
+  return { values: await readFloat32_1D(await leafAt(obsNode, [column]).get()) };
+}
+
 export function syntheticCellTable(opts: { pattern?: string; n?: number; seed?: number; types?: number; system?: string } = {}): CellTable {
   const system = opts.system ?? "fixture";
   const placement: ResolvedPlacement = { system, worldFromArray: IDENTITY_AFFINE };

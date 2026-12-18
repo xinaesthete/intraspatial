@@ -12,6 +12,15 @@ import parquetWorkerUrl from "@spatialdata/core/parquet-worker?worker&url";
 import { storeReference } from "./localStores";
 
 const storeCache = new Map<string, Promise<SpatialData>>();
+/** The stores that have finished opening, for readers that must not wait (`openedSpatialData`). */
+const opened = new Map<string, SpatialData>();
+/** Bumped whenever an open settles, so a UI that reads `opened` (useSyncExternalStore) re-renders. */
+let settled = 0;
+const listeners = new Set<() => void>();
+const notify = () => {
+  settled++;
+  for (const fn of listeners) fn();
+};
 
 /**
  * Open a store ONCE, at the high level, and hand back the `SpatialData` to pass around.
@@ -34,8 +43,35 @@ export function openSpatialData(url: string): Promise<SpatialData> {
       return sd.readZarr(storeReference(url));
     })();
     storeCache.set(url, cached);
+    // A failed open is not worth remembering: clicking Open again should try again.
+    const attempt = cached;
+    attempt.then(
+      (sdata) => {
+        if (storeCache.get(url) === attempt) opened.set(url, sdata);
+        notify();
+      },
+      () => {
+        if (storeCache.get(url) === attempt) storeCache.delete(url);
+        notify();
+      },
+    );
   }
   return cached;
+}
+
+/** The store at `url` if it has already opened, else `undefined`. Never starts an open: for a UI
+ *  that describes what is there (a node's choices) without waiting on the network. */
+export function openedSpatialData(url: string): SpatialData | undefined {
+  return opened.get(url);
+}
+
+/** For `useSyncExternalStore`: re-render when any open settles (a store opens, or a retry does). */
+export function subscribeOpens(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+export function opensSettled(): number {
+  return settled;
 }
 
 /**

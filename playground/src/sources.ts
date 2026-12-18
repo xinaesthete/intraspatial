@@ -6,6 +6,7 @@
 import type { GpuField, Graph, ParamSpec, Params, ShapeKind } from "../../src/gpu/graph";
 import { BODY_BLOCK_COUNT, seedSwarmBody } from "../../src/gpu/sim/body";
 import { seedGrayScott } from "../../src/gpu/sim/reactionDiffusion";
+import { samplesOf, SOURCE_VALUE_NAME } from "./datasource/spatialDataSource";
 
 export interface SourceSpec {
   name: string;
@@ -349,8 +350,29 @@ const cellTable: SourceSpec = {
   },
 };
 
+/**
+ * The stores a graph reads, as plain refs (docs/spatialdata-source.md). Does no I/O: the element
+ * nodes downstream (`SpatialData table`) open the stores, because only an op may await.
+ *
+ * `samples` is not a declared param: it is a list, which no `ParamType` holds, and the node's own
+ * body edits it (URL rows, Open folder / Open .zip). The edge carries `{ samples }`, which the
+ * memo keys by content, so the elements re-read exactly when the list changes.
+ */
+const spatialDataSource: SourceSpec = {
+  name: "spatialDataSource",
+  label: "SpatialData source",
+  describe: "One or more SpatialData stores, by URL or picked from disk. Feeds SpatialData table nodes.",
+  outputs: [{ name: "source", kind: "opaque" }],
+  params: [],
+  make(g, params) {
+    const payload = { samples: samplesOf(params) };
+    return { source: g.source({ shape: { kind: "opaque", name: SOURCE_VALUE_NAME }, dtype: "f32", payload }, "spatialData") };
+  },
+};
+
 export const SOURCES: SourceSpec[] = [
   cellTable,
+  spatialDataSource,
   ringPoints,
   blobPoints,
   grayScottSeed,

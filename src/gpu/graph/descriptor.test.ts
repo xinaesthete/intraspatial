@@ -239,6 +239,15 @@ describe("review edge cases", () => {
     ]);
   });
 
+  it("leave a free-text param to the JSON form, where controlsOf offers it", () => {
+    const params = z.object({ table: z.string().default(""), kind: z.enum(["a", "b"]).default("a") });
+    expect(paramSpecsOf({ params })).toEqual([{ name: "kind", type: "enum", default: "a", options: ["a", "b"] }]);
+    expect(controlsOf(defineDescriptor({ ...plain, inputs: [], params })).values.find((v) => v.name === "table")?.schema).toMatchObject({
+      type: "string",
+      default: "",
+    });
+  });
+
   it("default a param no ParamSpec holds, as a fresh copy", () => {
     const op = defineOp(defineDescriptor({ ...plain, inputs: [], params: z.object({ weights: z.array(z.number()).default([1]) }) }), {
       inferShapes: () => [{ kind: "scalar" }],
